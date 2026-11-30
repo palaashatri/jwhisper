@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.jwhisper'
-version = '0.1.0'
+version = '1.0.0'
 
 def runtimeVariant = providers.gradleProperty('jwhisperRuntime')
         .orElse(System.getenv('JWHISPER_RUNTIME') ?: 'cpu')
@@ -201,5 +201,45 @@ tasks.register('packageAppImage', Exec) {
             cmd.addAll(['--mac-package-name', 'JWhisper'])
         }
         commandLine(cmd)
+    }
+}
+
+tasks.register('packageDmg', Exec) {
+    group = 'distribution'
+    description = 'Builds a macOS DMG containing the JWhisper.app image.'
+    dependsOn tasks.named('packageAppImage')
+    def mac = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('mac')
+    onlyIf { mac }
+    doFirst {
+        if (!mac) {
+            throw new GradleException("packageDmg can only run on macOS.")
+        }
+        def appImage = layout.buildDirectory.dir('package/JWhisper.app').get().asFile
+        if (!appImage.isDirectory()) {
+            throw new GradleException("App image missing: ${appImage}. Run packageAppImage first.")
+        }
+        def distributions = layout.buildDirectory.dir('distributions').get().asFile
+        distributions.mkdirs()
+        def staging = layout.buildDirectory.dir('tmp/dmg-staging').get().asFile
+        delete staging
+        staging.mkdirs()
+        copy {
+            from appImage
+            into new File(staging, appImage.name)
+        }
+        java.nio.file.Files.createSymbolicLink(
+                new File(staging, 'Applications').toPath(),
+                java.nio.file.Paths.get('/Applications')
+        )
+        def dmgOutput = new File(distributions, "JWhisper-${projectVersion}.dmg")
+        delete dmgOutput
+        commandLine(
+                'hdiutil', 'create',
+                '-volname', 'JWhisper',
+                '-srcfolder', staging.absolutePath,
+                '-ov',
+                '-format', 'UDZO',
+                dmgOutput.absolutePath
+        )
     }
 }

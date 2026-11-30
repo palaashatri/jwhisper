@@ -1,4 +1,4 @@
-name: Release desktop packages
+name: Release
 
 on:
   workflow_dispatch:
@@ -10,27 +10,54 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Read project version
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n "s/^version = '\([^']*\)'.*/\1/p" build.gradle | head -n1)"
+          if [[ -z "${version}" ]]; then
+            echo "Could not read version from build.gradle" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
   package:
     name: Package / ${{ matrix.label }}
+    needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            runtime: cpu
-            label: linux-x64-cpu
+          # Windows executables (self-contained app image with native JWhisper.exe)
           - os: windows-latest
             runtime: cpu
             label: windows-x64-cpu
-          - os: macos-26
+          # Linux executables (self-contained app image with native JWhisper launcher)
+          - os: ubuntu-latest
             runtime: cpu
-            label: macos-cpu
-          - os: macos-26
-            runtime: apple
-            label: macos-apple-coreml
+            label: linux-x64-cpu
+          # Linux CUDA-oriented GPU runtime variant
           - os: ubuntu-latest
             runtime: gpu
             label: linux-x64-cuda
+          # macOS executables (JWhisper.app + DMG), CPU runtime
+          - os: macos-26
+            runtime: cpu
+            label: macos-cpu
+          # macOS executables (JWhisper.app + DMG), Apple/CoreML-oriented runtime
+          - os: macos-26
+            runtime: apple
+            label: macos-apple-coreml
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
@@ -48,16 +75,69 @@ jobs:
       - name: Test and build app image
         run: ./gradlew "-PjwhisperRuntime=${{ matrix.runtime }}" clean test packageAppImage
 
-      - name: Archive package
-        run: python scripts/archive-package.py build/package build/distributions/jwhisper-0.1.0-${{ matrix.label }}.zip
+      - name: Build macOS DMG
+        if: startsWith(matrix.os, 'macos')
+        run: ./gradlew "-PjwhisperRuntime=${{ matrix.runtime }}" packageDmg
 
-      - name: Generate checksums
-        run: python scripts/checksums.py build/distributions
+      - name: Assemble release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.version.outputs.version }}"
+          label="${{ matrix.label }}"
+          base="jwhisper-${version}-${label}"
+          out="build/release"
+          mkdir -p "${out}"
+          app_source="$(find build/package -mindepth 1 -maxdepth 1 -print -quit)"
+          python scripts/archive-package.py "${app_source}" "${out}/${base}.zip"
+          if compgen -G "build/distributions/*.dmg" > /dev/null; then
+            for dmg in build/distributions/*.dmg; do
+              cp "${dmg}" "${out}/${base}.dmg"
+            done
+          fi
+          echo "--- artifacts ---"
+          ls -1 "${out}"
 
-      - name: Upload package
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jwhisper-0.1.0-${{ matrix.label }}
-          path: |
-            build/distributions/*.zip
-            build/distributions/SHA256SUMS
+          name: jwhisper-${{ needs.version.outputs.version }}-${{ matrix.label }}
+          path: build/release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Assemble release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find dist -type f \( -name '*.zip' -o -name '*.dmg' \) -exec cp {} release-assets/ \;
+          python3 scripts/checksums.py release-assets
+          echo "--- release assets ---"
+          ls -1 release-assets
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "JWhisper ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            release-assets/*
