@@ -22,7 +22,8 @@ in the local re-verification and in CI.
 | Local-only storage under `~/.jwhisper/models` | partial | `platform/PlatformAgent` resolves the directory; `model/ModelStore` and `model/ModelManagerAgent` manage it. In the CI reference job the second run finds the model the first run downloaded. No unit test covers `ModelStore` or `ModelManagerAgent`; `ModelCatalogTest` checks catalog entries only |
 | TXT / SRT / VTT / JSON export | done | `TranscriptionExporterTest` (4); `JWhisperCliTest.infersOutputFormatFromOutputExtensionAndEnablesTimestampsForSubtitles`, `rejectsNoTimestampsWhenSubtitleFormatRequested`. CI validates the TXT and SRT reference output |
 | Live format switching in the desktop window | partial | Format selector and View-menu shortcuts in `ui/MainWindow`. No automated test |
-| Single-file and batch/folder transcription (desktop + CLI `--output-dir`) | done | `AudioInputAgentTest.collectsBatchMediaFromFilesAndNestedFoldersSkippingHiddenAndUnsupported`, `droppedFilesUseTheFirstFileAndAddANote`; `JWhisperCliTest.rejectsSingleOutputFileOrStdoutSubtitlesWithMultipleBatchInputs`, `batchOutputDirectoryTargetAvoidsOverwritingExistingTranscriptsOnDisk` |
+| Single-file transcription (desktop + CLI `--output`) | done | `AudioInputAgentTest.droppedFilesUseTheFirstFileAndAddANote`; the CI reference job transcribes one file through the CLI to TXT and SRT |
+| Batch/folder transcription (desktop + CLI `--output-dir`) | partial | `AudioInputAgentTest.collectsBatchMediaFromFilesAndNestedFoldersSkippingHiddenAndUnsupported` (input collection); `JWhisperCliTest.rejectsSingleOutputFileOrStdoutSubtitlesWithMultipleBatchInputs` (argument validation), `batchOutputDirectoryTargetAvoidsOverwritingExistingTranscriptsOnDisk` (output naming). No test or CI job transcribes more than one input, and a multi-file desktop drop uses only the first file |
 | Audio input via `ffmpeg` | done | `AudioInputAgentTest.acceptsSupportedAudioExtensionsCaseInsensitively`, `rejectsUnsupportedFilesWithSimpleMessage`. The CI reference job decodes a FLAC through `audio/FfmpegAudioDecoder` |
 | Video input via `ffmpeg` | partial | `AudioInputAgentTest.acceptsSupportedVideoExtensionsForFfmpegAudioExtraction` (file acceptance only). Nothing extracts audio from a video in tests or CI |
 | Model catalogue | done | `ModelCatalogTest.catalogIncludesRequiredWhisperFilesForEveryModel`, `baseEnglishModelIsAvailableForTheDefaultUiChoice`. The CI reference job downloads `tiny.en` with `--download-model` |
@@ -52,8 +53,10 @@ Behaviours that are implemented but have no test or artifact. In priority order:
 4. **Desktop flows.** No automated test for the English-only guard, live format
    switching, first-run `tiny.en` setup or keyboard navigation in
    `ui/MainWindow`.
-5. **Video input.** No test or CI job extracts audio from a video file.
-6. **Accelerator runtimes.** CI builds and unit-tests the Apple Silicon CoreML
+5. **Batch transcription.** No test or CI job transcribes more than one
+   input; the CLI batch loop and the desktop folder path are untested.
+6. **Video input.** No test or CI job extracts audio from a video file.
+7. **Accelerator runtimes.** CI builds and unit-tests the Apple Silicon CoreML
    and CUDA variants but has no matching hardware, so it never transcribes on
    them.
 
