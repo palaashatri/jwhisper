@@ -8,6 +8,7 @@ JWhisper is a Java 17+ local Whisper transcription runtime built on ONNX Runtime
 - [Getting started](getting-started.md) — install, first run, transcribe your first file.
 - [Usage](usage.md) — desktop workflow and full CLI reference.
 - [Features (v1.0)](features.md) — what JWhisper 1.0 does.
+- [Readiness ledger](status.md) — v1.0 scope with verification evidence.
 - [Building from source](building.md) — build, test, package, runtime variants.
 
 ## At a glance
