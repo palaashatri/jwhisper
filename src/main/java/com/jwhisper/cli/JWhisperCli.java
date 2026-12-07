@@ -188,26 +188,57 @@ public final class JWhisperCli {
             }
         }
 
-        List<TranscriptionExporter.BatchEntry> stdoutEntries = new ArrayList<>();
         boolean includeTimestamps = transcriptionOptions.timestamps();
         try (TranscriptionAgent transcription = new TranscriptionAgent(
                 modelManager,
                 dependencyReport,
                 new WhisperOnnxEngine(providerConfig)
         )) {
-            Set<Path> usedOutputPaths = new HashSet<>();
+            return processBatchJobs(
+                    jobs,
+                    effectiveOutputFile,
+                    effectiveOutputDir,
+                    format,
+                    includeTimestamps,
+                    options.quiet(),
+                    out,
+                    err,
+                    (job, listener) -> transcription.transcribeResult(
+                            job, model, transcriptionOptions, listener).join()
+            );
+        } catch (Exception e) {
+            err.println("Transcription failed: " + firstMessage(e));
+            return 8;
+        }
+    }
+
+    @FunctionalInterface
+    interface JobTranscriber {
+        TranscriptionResult transcribe(AudioJob job, TranscriptionListener listener) throws Exception;
+    }
+
+    /** Runs every queued job, writing per-file output or collecting stdout entries in order. */
+    static int processBatchJobs(
+            List<AudioJob> jobs,
+            Path effectiveOutputFile,
+            Path effectiveOutputDir,
+            OutputFormat format,
+            boolean includeTimestamps,
+            boolean quiet,
+            PrintStream out,
+            PrintStream err,
+            JobTranscriber transcriber
+    ) {
+        List<TranscriptionExporter.BatchEntry> stdoutEntries = new ArrayList<>();
+        Set<Path> usedOutputPaths = new HashSet<>();
+        try {
             for (int index = 0; index < jobs.size(); index++) {
                 AudioJob job = jobs.get(index);
-                if (jobs.size() > 1 && !options.quiet()) {
+                if (jobs.size() > 1 && !quiet) {
                     err.printf(Locale.ROOT, "[%d/%d] %s%n", index + 1, jobs.size(), job.file().getFileName());
                 }
 
-                TranscriptionResult result = transcription.transcribeResult(
-                        job,
-                        model,
-                        transcriptionOptions,
-                        new ConsoleListener(options.quiet(), err)
-                ).join();
+                TranscriptionResult result = transcriber.transcribe(job, new ConsoleListener(quiet, err));
 
                 if (effectiveOutputFile != null || effectiveOutputDir != null) {
                     String rendered = TranscriptionExporter.render(result, format, includeTimestamps);
@@ -229,7 +260,7 @@ public final class JWhisperCli {
                                 usedOutputPaths
                         );
                     }
-                    if (!options.quiet()) {
+                    if (!quiet) {
                         err.println("Transcript written to " + normalizedTarget);
                     }
                 } else {
@@ -238,13 +269,10 @@ public final class JWhisperCli {
             }
             flushStdoutEntries(out, stdoutEntries, format, includeTimestamps);
             return 0;
-        } catch (CompletionException e) {
-            flushStdoutEntries(out, stdoutEntries, format, includeTimestamps);
-            err.println("Transcription failed: " + firstMessage(e.getCause() == null ? e : e.getCause()));
-            return 8;
         } catch (Exception e) {
             flushStdoutEntries(out, stdoutEntries, format, includeTimestamps);
-            err.println("Transcription failed: " + firstMessage(e));
+            Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+            err.println("Transcription failed: " + firstMessage(cause));
             return 8;
         }
     }

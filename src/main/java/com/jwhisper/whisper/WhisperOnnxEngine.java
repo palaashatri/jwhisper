@@ -1,8 +1,5 @@
 package com.jwhisper.whisper;
 
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OnnxTensorLike;
-import ai.onnxruntime.OnnxValue;
 import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
@@ -23,9 +20,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,10 +31,13 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
     private static final double TIMESTAMP_PRECISION_SECONDS = 0.02;
 
     private final OrtEnvironment environment;
-    private final FfmpegAudioDecoder audioDecoder;
+    private final AudioSamplesLoader samplesLoader;
     private final WhisperProviderConfig providerConfig;
     private final AtomicBoolean canceled = new AtomicBoolean(false);
-    private final AtomicReference<OrtSession.RunOptions> activeRunOptions = new AtomicReference<>();
+    private final AtomicReference<InferenceRunContext> activeRunOptions = new AtomicReference<>();
+
+    private WhisperInference injectedInference;
+    private WhisperInference inference;
 
     private ModelDescriptor loadedModel;
     private Path loadedRoot;
@@ -60,18 +58,43 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
     }
 
     public WhisperOnnxEngine(WhisperProviderConfig providerConfig) {
+        this(providerConfig, new FfmpegAudioDecoder()::decodeToMono16k);
+    }
+
+    WhisperOnnxEngine(WhisperProviderConfig providerConfig, AudioSamplesLoader samplesLoader) {
         this.environment = OrtEnvironment.getEnvironment();
-        this.audioDecoder = new FfmpegAudioDecoder();
+        this.samplesLoader = samplesLoader == null ? new FfmpegAudioDecoder()::decodeToMono16k : samplesLoader;
         this.providerConfig = providerConfig == null ? WhisperProviderConfig.fromEnvironment() : providerConfig;
+    }
+
+    /** Builds an engine whose model assets and inference are supplied by a test. */
+    static WhisperOnnxEngine forTesting(
+            WhisperModelAssets assets,
+            WhisperInference inference,
+            AudioSamplesLoader samplesLoader
+    ) {
+        WhisperOnnxEngine engine = new WhisperOnnxEngine(WhisperProviderConfig.fromEnvironment(), samplesLoader);
+        engine.injectedInference = inference;
+        engine.featureExtractor = assets.featureExtractor();
+        engine.generationConfig = assets.generationConfig();
+        engine.tokenizer = assets.tokenizer();
+        return engine;
     }
 
     @Override
     public synchronized void loadModel(ModelDescriptor descriptor, Path modelRoot) throws WhisperException {
         if (descriptor.equals(loadedModel) && modelRoot.equals(loadedRoot)
-                && encoderSession != null && decoderSession != null) {
+                && (inference != null || encoderSession != null)) {
             return;
         }
         closeSessions();
+        if (injectedInference != null) {
+            inference = injectedInference;
+            activeProvider = WhisperExecutionProvider.CPU;
+            loadedModel = descriptor;
+            loadedRoot = modelRoot;
+            return;
+        }
         try {
             Path encoder = modelRoot.resolve("onnx/encoder_model.onnx");
             Path decoder = modelRoot.resolve("onnx/decoder_model.onnx");
@@ -104,6 +127,16 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
             if (decoderWithPastSession != null) {
                 decoderWithPastInputIdsName = chooseName(decoderWithPastSession.getInputNames(), "input_ids", "input");
             }
+            inference = new OnnxWhisperInference(
+                    environment,
+                    encoderSession,
+                    decoderSession,
+                    decoderWithPastSession,
+                    encoderInputName,
+                    decoderInputIdsName,
+                    decoderEncoderStatesName,
+                    decoderWithPastInputIdsName
+            );
             loadedModel = descriptor;
             loadedRoot = modelRoot;
         } catch (OrtException | IOException e) {
@@ -124,11 +157,11 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
         canceled.set(false);
         loadModel(job.model(), job.modelRoot());
         TimingAccumulator timing = new TimingAccumulator();
-        try (OrtSession.RunOptions runOptions = new OrtSession.RunOptions()) {
-            activeRunOptions.set(runOptions);
+        try (InferenceRunContext runContext = inference.newRunContext()) {
+            activeRunOptions.set(runContext);
             listener.onStatus("Preparing audio...");
             listener.onProgress(0.02);
-            float[] samples = audioDecoder.decodeToMono16k(job.audioJob().file());
+            float[] samples = samplesLoader.load(job.audioJob().file());
             checkCanceled();
             if (samples.length == 0) throw new WhisperException("Something went wrong. Try another file.");
 
@@ -137,7 +170,7 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
             String language = requested.language();
             if (generationConfig.isMultilingual() && language == null) {
                 listener.onStatus("Detecting language...");
-                language = detectLanguage(samples, runOptions, timing);
+                language = detectLanguage(samples, runContext, timing);
             } else if (!generationConfig.isMultilingual()) {
                 if (requested.task() == TranscriptionTask.TRANSLATE) {
                     throw new WhisperException("Model " + job.model().id()
@@ -171,7 +204,7 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
                 List<Long> context = requested.conditionOnPreviousText() ? previousTextTokens : promptTokens;
                 ChunkDecoding chunk = decodeWithFallback(
                         window, decodingOptions, context, listener,
-                        progressStart, progressEnd, runOptions, timing
+                        progressStart, progressEnd, runContext, timing
                 );
 
                 boolean silence = isSilence(chunk, requested);
@@ -236,9 +269,9 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
             Thread.currentThread().interrupt();
             if (canceled.get()) throw new WhisperException("Canceled.", e);
             throw new WhisperException("Something went wrong. Try another file.", e);
-        } catch (OrtException e) {
+        } catch (WhisperException e) {
             if (canceled.get()) throw new WhisperException("Canceled.", e);
-            throw new WhisperException("Something went wrong. Try another file.", e);
+            throw e;
         } catch (IOException e) {
             throw new WhisperException("Something went wrong. Try another file.", e);
         } finally {
@@ -246,8 +279,8 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
         }
     }
 
-    private String detectLanguage(float[] samples, OrtSession.RunOptions runOptions, TimingAccumulator timing)
-            throws OrtException, WhisperException {
+    private String detectLanguage(float[] samples, InferenceRunContext runContext, TimingAccumulator timing)
+            throws WhisperException {
         if (!generationConfig.isMultilingual() || generationConfig.languageToId().isEmpty()) return "en";
         float[] window = Arrays.copyOf(samples, Math.min(samples.length, featureExtractor.maxSamples()));
         long start = System.nanoTime();
@@ -255,12 +288,11 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
         timing.preprocessingNanos += System.nanoTime() - start;
         checkCanceled();
         start = System.nanoTime();
-        float[][][] hidden = runEncoder(features, runOptions);
-        timing.encoderNanos += System.nanoTime() - start;
-        try (OnnxTensor encoderHiddenTensor = OnnxTensor.createTensor(environment, hidden)) {
+        try (EncoderStates hidden = inference.encode(features, runContext)) {
+            timing.encoderNanos += System.nanoTime() - start;
             List<Long> tokens = List.of((long) generationConfig.decoderStartTokenId());
-            try (OrtSession.Result result = runInitialDecoder(tokens, encoderHiddenTensor, runOptions)) {
-                float[] logits = extractLogits(result);
+            try (DecoderOutput result = inference.decode(tokens, hidden, runContext)) {
+                float[] logits = result.lastLogits();
                 int bestToken = -1;
                 float best = Float.NEGATIVE_INFINITY;
                 for (Integer tokenId : generationConfig.languageToId().values()) {
@@ -283,13 +315,13 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
             TranscriptionListener listener,
             double progressStart,
             double progressEnd,
-            OrtSession.RunOptions runOptions,
+            InferenceRunContext runContext,
             TimingAccumulator timing
-    ) throws OrtException, WhisperException {
+    ) throws WhisperException {
         ChunkDecoding result = null;
         for (double temperature : options.temperatures()) {
             result = decodeWindow(samples, options, promptTokens, temperature, listener,
-                    progressStart, progressEnd, runOptions, timing);
+                    progressStart, progressEnd, runContext, timing);
             boolean failed = (options.compressionRatioThreshold() != null
                     && result.compressionRatio() > options.compressionRatioThreshold())
                     || (options.logProbabilityThreshold() != null
@@ -312,59 +344,58 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
             TranscriptionListener listener,
             double progressStart,
             double progressEnd,
-            OrtSession.RunOptions runOptions,
+            InferenceRunContext runContext,
             TimingAccumulator timing
-    ) throws OrtException, WhisperException {
+    ) throws WhisperException {
         long started = System.nanoTime();
         float[][][] features = featureExtractor.extract(samples);
         timing.preprocessingNanos += System.nanoTime() - started;
         checkCanceled();
         started = System.nanoTime();
-        float[][][] encoderHiddenStates = runEncoder(features, runOptions);
-        timing.encoderNanos += System.nanoTime() - started;
         Integer languageToken = generationConfig.isMultilingual()
                 ? generationConfig.languageToken(options.language())
                 : null;
         List<Long> initialTokens = generationConfig.initialTokens(options, languageToken, promptTokens);
 
-        started = System.nanoTime();
-        ChunkDecoding decoded;
-        try (OnnxTensor encoderHiddenTensor = OnnxTensor.createTensor(environment, encoderHiddenStates)) {
+        try (EncoderStates encoderHiddenStates = inference.encode(features, runContext)) {
+            timing.encoderNanos += System.nanoTime() - started;
+            started = System.nanoTime();
+            ChunkDecoding decoded;
             if (temperature == 0.0 && options.beamSize() > 1) {
-                decoded = decodeBeam(initialTokens, options, encoderHiddenTensor, listener,
-                        progressStart, progressEnd, runOptions);
+                decoded = decodeBeam(initialTokens, options, encoderHiddenStates, listener,
+                        progressStart, progressEnd, runContext);
             } else {
-                decoded = decodeAutoregressive(initialTokens, options, temperature, encoderHiddenTensor,
-                        listener, progressStart, progressEnd, runOptions);
+                decoded = decodeAutoregressive(initialTokens, options, temperature, encoderHiddenStates,
+                        listener, progressStart, progressEnd, runContext);
             }
+            timing.decodingNanos += System.nanoTime() - started;
+            timing.generatedTokens += decoded.generatedTokens().size();
+            return decoded;
         }
-        timing.decodingNanos += System.nanoTime() - started;
-        timing.generatedTokens += decoded.generatedTokens().size();
-        return decoded;
     }
 
     private ChunkDecoding decodeAutoregressive(
             List<Long> initialTokens,
             TranscriptionOptions options,
             double temperature,
-            OnnxTensor encoderHiddenTensor,
+            EncoderStates encoderHiddenStates,
             TranscriptionListener listener,
             double progressStart,
             double progressEnd,
-            OrtSession.RunOptions runOptions
-    ) throws OrtException, WhisperException {
+            InferenceRunContext runContext
+    ) throws WhisperException {
         List<Long> tokens = new ArrayList<>(initialTokens);
         List<Long> generated = new ArrayList<>();
         double sumLogProb = 0.0;
         double noSpeech = 0.0;
         int maxLength = generationConfig.maxLength();
-        OrtSession.Result initialResult = null;
-        OrtSession.Result cacheResult = null;
+        DecoderOutput initialResult = null;
+        DecoderOutput cacheResult = null;
         try {
-            initialResult = runInitialDecoder(tokens, encoderHiddenTensor, runOptions);
+            initialResult = inference.decode(tokens, encoderHiddenStates, runContext);
             cacheResult = initialResult;
             noSpeech = noSpeechProbability(initialResult, tokens);
-            float[] logits = extractLogits(initialResult);
+            float[] logits = initialResult.lastLogits();
             while (tokens.size() < maxLength) {
                 checkCanceled();
                 TokenChoice choice = chooseNextToken(logits, generated, options, temperature);
@@ -375,17 +406,17 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
                 updateGenerationProgress(tokens.size(), generated.size(), maxLength, listener, progressStart, progressEnd);
                 if (tokens.size() >= maxLength) break;
 
-                if (decoderWithPastSession != null) {
-                    OrtSession.Result next = runDecoderWithPast(
-                            choice.tokenId(), encoderHiddenTensor, initialResult, cacheResult, runOptions
+                if (inference.supportsPast()) {
+                    DecoderOutput next = inference.decodeWithPast(
+                            choice.tokenId(), encoderHiddenStates, initialResult, cacheResult, runContext
                     );
                     if (cacheResult != initialResult) cacheResult.close();
                     cacheResult = next;
-                    logits = extractLogits(cacheResult);
+                    logits = cacheResult.lastLogits();
                 } else {
                     if (cacheResult != initialResult) cacheResult.close();
-                    cacheResult = runInitialDecoder(tokens, encoderHiddenTensor, runOptions);
-                    logits = extractLogits(cacheResult);
+                    cacheResult = inference.decode(tokens, encoderHiddenStates, runContext);
+                    logits = cacheResult.lastLogits();
                 }
             }
         } finally {
@@ -398,12 +429,12 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
     private ChunkDecoding decodeBeam(
             List<Long> initialTokens,
             TranscriptionOptions options,
-            OnnxTensor encoderHiddenTensor,
+            EncoderStates encoderHiddenStates,
             TranscriptionListener listener,
             double progressStart,
             double progressEnd,
-            OrtSession.RunOptions runOptions
-    ) throws OrtException, WhisperException {
+            InferenceRunContext runContext
+    ) throws WhisperException {
         int beamSize = options.beamSize();
         List<Beam> beams = new ArrayList<>();
         beams.add(new Beam(new ArrayList<>(initialTokens), new ArrayList<>(), 0.0, false));
@@ -420,12 +451,12 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
                     continue;
                 }
                 allComplete = false;
-                try (OrtSession.Result result = runInitialDecoder(beam.tokens(), encoderHiddenTensor, runOptions)) {
+                try (DecoderOutput result = inference.decode(beam.tokens(), encoderHiddenStates, runContext)) {
                     if (!measuredNoSpeech) {
                         noSpeech = noSpeechProbability(result, beam.tokens());
                         measuredNoSpeech = true;
                     }
-                    float[] logits = extractLogits(result);
+                    float[] logits = result.lastLogits();
                     for (TokenChoice choice : topChoices(logits, beam.generated(), options, beamSize)) {
                         List<Long> nextTokens = new ArrayList<>(beam.tokens());
                         List<Long> nextGenerated = new ArrayList<>(beam.generated());
@@ -542,95 +573,13 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
                 source.conditionOnPreviousText(), source.initialPrompt());
     }
 
-    private float[][][] runEncoder(float[][][] features, OrtSession.RunOptions runOptions)
-            throws OrtException, WhisperException {
-        try (OnnxTensor input = OnnxTensor.createTensor(environment, features);
-             OrtSession.Result result = encoderSession.run(Map.of(encoderInputName, input), runOptions)) {
-            Object value = result.get(0).getValue();
-            if (value instanceof float[][][] hiddenStates) return hiddenStates;
-            throw new WhisperException("Model file is invalid. Delete and re-download.");
-        }
-    }
-
-    private OrtSession.Result runInitialDecoder(
-            List<Long> tokens,
-            OnnxTensor encoderHiddenTensor,
-            OrtSession.RunOptions runOptions
-    ) throws OrtException {
-        long[][] inputIds = new long[1][tokens.size()];
-        for (int i = 0; i < tokens.size(); i++) inputIds[0][i] = tokens.get(i);
-        try (OnnxTensor inputIdsTensor = OnnxTensor.createTensor(environment, inputIds)) {
-            return decoderSession.run(decoderInputs(inputIdsTensor, encoderHiddenTensor), runOptions);
-        }
-    }
-
-    private OrtSession.Result runDecoderWithPast(
-            int lastToken,
-            OnnxTensor encoderHiddenTensor,
-            OrtSession.Result initialResult,
-            OrtSession.Result decoderCacheResult,
-            OrtSession.RunOptions runOptions
-    ) throws OrtException, WhisperException {
-        long[][] inputIds = new long[][]{{lastToken}};
-        try (OnnxTensor inputIdsTensor = OnnxTensor.createTensor(environment, inputIds)) {
-            Map<String, OnnxTensorLike> inputs = new LinkedHashMap<>();
-            for (String inputName : decoderWithPastSession.getInputNames()) {
-                if (inputName.equals(decoderWithPastInputIdsName)) {
-                    inputs.put(inputName, inputIdsTensor);
-                } else if (inputName.equals("encoder_hidden_states")) {
-                    inputs.put(inputName, encoderHiddenTensor);
-                } else if (inputName.startsWith("past_key_values.")) {
-                    OrtSession.Result owner = inputName.contains(".encoder.") ? initialResult : decoderCacheResult;
-                    inputs.put(inputName, cacheTensor(owner, inputName));
-                } else {
-                    throw new WhisperException("Unsupported cached decoder input: " + inputName);
-                }
-            }
-            return decoderWithPastSession.run(inputs, runOptions);
-        }
-    }
-
-    private OnnxTensorLike cacheTensor(OrtSession.Result owner, String inputName) throws WhisperException {
-        String outputName = "present." + inputName.substring("past_key_values.".length());
-        OnnxValue value = owner.get(outputName)
-                .orElseThrow(() -> new WhisperException("Cached decoder output is missing: " + outputName));
-        if (value instanceof OnnxTensorLike tensor) return tensor;
-        throw new WhisperException("Cached decoder output has an unsupported type: " + outputName);
-    }
-
-    private float[] extractLogits(OrtSession.Result result) throws WhisperException, OrtException {
-        OnnxValue value = result.get("logits").orElseGet(() -> result.get(0));
-        Object raw = value.getValue();
-        if (raw instanceof float[][][] logits && logits.length > 0 && logits[0].length > 0) {
-            return logits[0][logits[0].length - 1];
-        }
-        throw new WhisperException("Model file is invalid. Delete and re-download.");
-    }
-
-    private float[] extractLogitsAt(OrtSession.Result result, int position) throws WhisperException, OrtException {
-        OnnxValue value = result.get("logits").orElseGet(() -> result.get(0));
-        Object raw = value.getValue();
-        if (raw instanceof float[][][] logits && logits.length > 0 && logits[0].length > 0) {
-            int safe = Math.max(0, Math.min(position, logits[0].length - 1));
-            return logits[0][safe];
-        }
-        throw new WhisperException("Model file is invalid. Delete and re-download.");
-    }
-
-    private double noSpeechProbability(OrtSession.Result result, List<Long> tokens)
-            throws WhisperException, OrtException {
+    private double noSpeechProbability(DecoderOutput result, List<Long> tokens)
+            throws WhisperException {
         var noSpeechId = tokenizer.tokenId("<|nospeech|>");
         if (noSpeechId.isEmpty()) return 0.0;
         int sotPosition = tokens.lastIndexOf((long) generationConfig.decoderStartTokenId());
-        float[] logits = extractLogitsAt(result, Math.max(0, sotPosition));
+        float[] logits = result.logitsAt(Math.max(0, sotPosition));
         return probability(logits, noSpeechId.getAsInt());
-    }
-
-    private Map<String, OnnxTensor> decoderInputs(OnnxTensor inputIdsTensor, OnnxTensor encoderHiddenTensor) {
-        Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
-        inputs.put(decoderInputIdsName, inputIdsTensor);
-        inputs.put(decoderEncoderStatesName, encoderHiddenTensor);
-        return inputs;
     }
 
     private TokenChoice chooseNextToken(
@@ -871,12 +820,9 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
     @Override
     public void cancel() {
         canceled.set(true);
-        OrtSession.RunOptions runOptions = activeRunOptions.get();
-        if (runOptions != null) {
-            try {
-                runOptions.setTerminate(true);
-            } catch (OrtException ignored) {
-            }
+        InferenceRunContext runContext = activeRunOptions.get();
+        if (runContext != null) {
+            runContext.terminate();
         }
     }
 
@@ -915,6 +861,10 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
         closeQuietly(encoderSession);
         encoderSession = null;
         decoderWithPastInputIdsName = null;
+        if (inference != null && inference != injectedInference) {
+            inference.close();
+        }
+        inference = null;
         loadedModel = null;
         loadedRoot = null;
         activeProvider = WhisperExecutionProvider.CPU;
