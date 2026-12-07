@@ -44,6 +44,13 @@ jobs:
       - name: Build and test CPU runtime
         run: ./gradlew "-PjwhisperRuntime=cpu" clean test fatJar
 
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}-jdk${{ matrix.java }}
+          path: build/test-results/test/
+
       - name: Verify CLI launches
         run: ./gradlew "-PjwhisperRuntime=cpu" cli --args="--help"
 
@@ -113,10 +120,12 @@ jobs:
           set -euo pipefail
           cp build-jfk.flac build-jfk-second.flac
           ./gradlew "-PjwhisperRuntime=cpu" cli --args="build-jfk.flac build-jfk-second.flac --model tiny.en --output-dir build-batch --quiet"
+          ls -la build-batch
+          for f in build-batch/*.txt; do echo "== $f"; cat "$f"; done
           test -f build-batch/build-jfk.txt
           test -f build-batch/build-jfk-second.txt
-          grep -Fq "my fellow americans" build-batch/build-jfk.txt
-          grep -Fq "my fellow americans" build-batch/build-jfk-second.txt
+          grep -Fiq "my fellow americans" build-batch/build-jfk.txt
+          grep -Fiq "my fellow americans" build-batch/build-jfk-second.txt
           cat build-batch/build-jfk.txt
 
       - name: Upload reference transcript
