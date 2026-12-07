@@ -7,7 +7,7 @@ reachable by a user and covered by a test or a release artifact. A row is
 test or artifact; those behaviours are collected under
 [Open gaps](#open-gaps).
 
-Evidence was audited on 2026-12-07 (59 tests in 14 classes). Tests that need
+Evidence was audited on 2026-12-07 (60 tests in 14 classes). Tests that need
 `ffmpeg` (audio/video decoding, CLI startup checks) skip themselves when it is
 not on `PATH`; the CI Linux jobs install it.
 
@@ -47,8 +47,9 @@ Behaviours that are implemented but have no test or artifact. In priority order:
 2. **Desktop first-run setup.** `ui/MainWindow` starts a live `tiny.en`
    download on first use and has no injectable downloader, so the flow has no
    deterministic test.
-3. **Desktop batch queue.** The CLI batch loop is covered, but the Swing queue,
-   per-file views and combined views have no automated end-to-end test.
+3. **Desktop batch queue and Model Manager.** The CLI batch loop is covered,
+   but the Swing queue, per-file views, combined views and the Model Manager
+   dialog have no automated end-to-end test.
 4. **Accelerator runtimes.** CUDA is blocked: there is no NVIDIA GPU on this
    machine or in CI. CoreML is available on this Apple Silicon host and a real
    transcription ran on it on 2026-12-07, but CI's Linux runners are CPU-only,
@@ -60,8 +61,8 @@ Verified 2026-12-07 on macOS (arm64) with JDK 25 (Zulu 25.28+85) and the
 Gradle 9.8.2 wrapper:
 
 ```sh
-./gradlew clean test                          # BUILD SUCCESSFUL: 59 tests, 0 skipped, 0 failed
-./gradlew "-PjwhisperRuntime=cpu" clean test  # BUILD SUCCESSFUL: 59 tests, 0 skipped, 0 failed
+./gradlew clean test                          # BUILD SUCCESSFUL: 60 tests, 0 skipped, 0 failed
+./gradlew "-PjwhisperRuntime=cpu" clean test  # BUILD SUCCESSFUL: 60 tests, 0 skipped, 0 failed
 ./gradlew "-PjwhisperRuntime=cpu" fatJar      # BUILD SUCCESSFUL: build/libs/jwhisper-1.0.0-cpu-all.jar
 ```
 
