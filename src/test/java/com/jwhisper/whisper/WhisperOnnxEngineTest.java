@@ -174,32 +174,49 @@ final class WhisperOnnxEngineTest {
         assertTrue(language.getMessage().contains("English-only"));
     }
 
+    @Test
+    void canceledRunReportsCanceledInsteadOfAModelError() throws Exception {
+        ScriptedInference inference = new ScriptedInference((tokens, call) -> {
+            throw new WhisperException("Something went wrong while running the model.");
+        });
+
+        WhisperException error = assertThrows(WhisperException.class, () ->
+                transcribe(false, inference, 16_000, TranscriptionOptions.defaults(),
+                        engine -> inference.onDecode = engine::cancel));
+
+        assertEquals("Canceled.", error.getMessage());
+    }
+
     private TranscriptionResult transcribe(
             ScriptedInference inference,
             int sampleCount,
             TranscriptionOptions options
     ) throws Exception {
-        return transcribe(false, inference, sampleCount, options);
+        return transcribe(false, inference, sampleCount, options, engine -> {
+        });
     }
 
     private TranscriptionResult transcribeMultilingual(
             ScriptedInference inference,
             TranscriptionOptions options
     ) throws Exception {
-        return transcribe(true, inference, 16_000, options);
+        return transcribe(true, inference, 16_000, options, engine -> {
+        });
     }
 
     private TranscriptionResult transcribe(
             boolean multilingual,
             ScriptedInference inference,
             int sampleCount,
-            TranscriptionOptions options
+            TranscriptionOptions options,
+            java.util.function.Consumer<WhisperOnnxEngine> configure
     ) throws Exception {
         WhisperFeatureExtractor extractor = new WhisperFeatureExtractor(
                 new WhisperPreprocessorConfig(80, 160, 400, 16_000, 100, 16_000));
         WhisperModelAssets assets = new WhisperModelAssets(extractor, generationConfig(multilingual), tokenizer());
         float[] samples = new float[sampleCount];
         WhisperOnnxEngine engine = WhisperOnnxEngine.forTesting(assets, inference, file -> samples);
+        configure.accept(engine);
         try {
             TranscriptionJob job = new TranscriptionJob(
                     model, tempDir, new AudioJob(tempDir.resolve("clip.wav"), null), options);
@@ -208,10 +225,6 @@ final class WhisperOnnxEngineTest {
         } finally {
             engine.close();
         }
-    }
-
-    private double lastChunkTemperature(ScriptedInference inference) {
-        return inference.lastTemperature;
     }
 
     private WhisperGenerationConfig generationConfig(boolean multilingual) throws IOException {
@@ -279,14 +292,14 @@ final class WhisperOnnxEngineTest {
 
     private static final class ScriptedInference implements WhisperInference {
         private interface Script {
-            float[] logits(List<Long> tokens, int call);
+            float[] logits(List<Long> tokens, int call) throws WhisperException;
         }
 
         private final Script script;
         private final List<List<Long>> decodeCalls = new ArrayList<>();
         private int encodeCalls;
         private int calls;
-        private double lastTemperature;
+        private Runnable onDecode;
 
         private ScriptedInference(Script script) {
             this.script = script;
@@ -313,8 +326,14 @@ final class WhisperOnnxEngineTest {
         }
 
         @Override
-        public DecoderOutput decode(List<Long> tokens, EncoderStates encoderStates, InferenceRunContext runContext) {
+        public DecoderOutput decode(List<Long> tokens, EncoderStates encoderStates, InferenceRunContext runContext)
+                throws WhisperException {
             decodeCalls.add(List.copyOf(tokens));
+            if (onDecode != null) {
+                Runnable action = onDecode;
+                onDecode = null;
+                action.run();
+            }
             float[] logits = script.logits(tokens, calls++);
             return new DecoderOutput() {
                 @Override

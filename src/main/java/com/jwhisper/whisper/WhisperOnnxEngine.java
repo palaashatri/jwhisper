@@ -269,6 +269,9 @@ public final class WhisperOnnxEngine implements WhisperEngineAgent {
             Thread.currentThread().interrupt();
             if (canceled.get()) throw new WhisperException("Canceled.", e);
             throw new WhisperException("Something went wrong. Try another file.", e);
+        } catch (WhisperException e) {
+            if (canceled.get()) throw new WhisperException("Canceled.", e);
+            throw e;
         } catch (IOException e) {
             throw new WhisperException("Something went wrong. Try another file.", e);
         } finally {
