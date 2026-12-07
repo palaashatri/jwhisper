@@ -104,7 +104,7 @@ final class WhisperOnnxEngineTest {
         assertTrue(inference.encodeCalls >= 3,
                 "A 0.5 s last timestamp must advance the seek by 0.5 s and re-encode: " + inference.encodeCalls);
         assertFalse(result.segments().isEmpty(), "Timestamped windows must produce segments");
-        assertEquals("hello", result.segments().get(0).text());
+        assertEquals("hello", result.segments().get(0).text(), "segments: " + result.segments());
     }
 
     @Test

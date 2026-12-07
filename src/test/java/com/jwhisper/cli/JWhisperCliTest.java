@@ -338,8 +338,8 @@ final class JWhisperCliTest {
         );
 
         assertEquals(0, code);
-        assertEquals("first text\n", Files.readString(outDir.resolve("clip.txt")));
-        assertEquals("second text\n", Files.readString(outDir.resolve("clip-2.txt")));
+        assertEquals("first text" + System.lineSeparator(), Files.readString(outDir.resolve("clip.txt")));
+        assertEquals("second text" + System.lineSeparator(), Files.readString(outDir.resolve("clip-2.txt")));
         assertTrue(err.toString(StandardCharsets.UTF_8).isEmpty());
     }
 
