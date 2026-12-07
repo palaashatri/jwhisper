@@ -37,6 +37,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Build and test CPU runtime
         run: ./gradlew "-PjwhisperRuntime=cpu" clean test fatJar
 
@@ -102,6 +106,18 @@ jobs:
           grep -Fq "my fellow americans" <<<"$srt_normalized"
           grep -Fq "your country" <<<"$srt_normalized"
           cat build-jfk.txt
+
+      - name: Transcribe two inputs in one batch invocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp build-jfk.flac build-jfk-second.flac
+          ./gradlew "-PjwhisperRuntime=cpu" cli --args="build-jfk.flac build-jfk-second.flac --model tiny.en --output-dir build-batch --quiet"
+          test -f build-batch/build-jfk.txt
+          test -f build-batch/build-jfk-second.txt
+          grep -Fq "my fellow americans" build-batch/build-jfk.txt
+          grep -Fq "my fellow americans" build-batch/build-jfk-second.txt
+          cat build-batch/build-jfk.txt
 
       - name: Upload reference transcript
         uses: actions/upload-artifact@v4
