@@ -1,9 +1,12 @@
 package com.jwhisper.cli;
 
+import com.jwhisper.audio.AudioJob;
 import com.jwhisper.deps.DependencyAgent;
 import com.jwhisper.export.OutputFormat;
 import com.jwhisper.platform.PlatformAgent;
 import com.jwhisper.transcribe.TranscriptionOptions;
+import com.jwhisper.transcribe.TranscriptionResult;
+import com.jwhisper.transcribe.TranscriptionSegment;
 import com.jwhisper.transcribe.TranscriptionTask;
 import com.jwhisper.whisper.WhisperExecutionProvider;
 import com.jwhisper.whisper.WhisperProviderConfig;
@@ -16,7 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -314,5 +319,98 @@ final class JWhisperCliTest {
         assertEquals(outDir.resolve("clip-2.txt").toAbsolutePath().normalize(), first);
         assertEquals(outDir.resolve("clip-3.txt").toAbsolutePath().normalize(), second);
         assertEquals("existing transcript", Files.readString(existing, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void batchLoopWritesOneTranscriptPerInputAndAvoidsNameCollisions() throws Exception {
+        Path outDir = Files.createDirectories(tempDir.resolve("exports"));
+        List<AudioJob> jobs = List.of(
+                new AudioJob(tempDir.resolve("first/clip.wav").toAbsolutePath(), null),
+                new AudioJob(tempDir.resolve("second/clip.wav").toAbsolutePath(), null)
+        );
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+        int code = JWhisperCli.processBatchJobs(
+                jobs, null, outDir, OutputFormat.TXT, false, true,
+                stream(out), stream(err),
+                (job, listener) -> result(job.file().getParent().getFileName() + " text")
+        );
+
+        assertEquals(0, code);
+        assertEquals("first text\n", Files.readString(outDir.resolve("clip.txt")));
+        assertEquals("second text\n", Files.readString(outDir.resolve("clip-2.txt")));
+        assertTrue(err.toString(StandardCharsets.UTF_8).isEmpty());
+    }
+
+    @Test
+    void batchLoopRendersAllStdoutEntriesInInputOrder() throws Exception {
+        List<AudioJob> jobs = List.of(
+                new AudioJob(tempDir.resolve("first/clip.wav").toAbsolutePath(), null),
+                new AudioJob(tempDir.resolve("second/clip.wav").toAbsolutePath(), null)
+        );
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+        int code = JWhisperCli.processBatchJobs(
+                jobs, null, null, OutputFormat.TXT, false, false,
+                stream(out), stream(err),
+                (job, listener) -> result(job.file().getParent().getFileName() + " text")
+        );
+
+        assertEquals(0, code);
+        String stdout = out.toString(StandardCharsets.UTF_8);
+        assertEquals(
+                "=== clip.wav ===\nfirst text\n\n=== clip.wav ===\nsecond text\n",
+                stdout.replace(System.lineSeparator(), "\n")
+        );
+        String stderr = err.toString(StandardCharsets.UTF_8);
+        assertTrue(stderr.contains("[1/2] clip.wav"));
+        assertTrue(stderr.contains("[2/2] clip.wav"));
+    }
+
+    @Test
+    void batchLoopStopsOnFailureAndKeepsCompletedOutput() throws Exception {
+        Path outDir = Files.createDirectories(tempDir.resolve("exports"));
+        List<AudioJob> jobs = List.of(
+                new AudioJob(tempDir.resolve("first/clip.wav").toAbsolutePath(), null),
+                new AudioJob(tempDir.resolve("second/clip.wav").toAbsolutePath(), null),
+                new AudioJob(tempDir.resolve("third/clip.wav").toAbsolutePath(), null)
+        );
+        AtomicInteger calls = new AtomicInteger();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+        int code = JWhisperCli.processBatchJobs(
+                jobs, null, outDir, OutputFormat.TXT, false, true,
+                stream(new ByteArrayOutputStream()), stream(err),
+                (job, listener) -> {
+                    if (calls.incrementAndGet() == 2) {
+                        throw new IllegalStateException("decoder exploded");
+                    }
+                    return result(job.file().getParent().getFileName() + " text");
+                }
+        );
+
+        assertEquals(8, code);
+        assertEquals(2, calls.get(), "No further jobs may run after a failure");
+        assertTrue(Files.isRegularFile(outDir.resolve("clip.txt")));
+        assertFalse(Files.exists(outDir.resolve("clip-2.txt")));
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("Transcription failed: decoder exploded"));
+    }
+
+    private static PrintStream stream(ByteArrayOutputStream buffer) {
+        return new PrintStream(buffer, true, StandardCharsets.UTF_8);
+    }
+
+    private static TranscriptionResult result(String text) {
+        return new TranscriptionResult(
+                text,
+                "en",
+                "transcribe",
+                List.of(new TranscriptionSegment(0, 0.0, 1.0, text, null, null)),
+                "tiny.en",
+                "CPU",
+                null
+        );
     }
 }
