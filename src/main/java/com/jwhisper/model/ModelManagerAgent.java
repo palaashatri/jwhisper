@@ -32,14 +32,37 @@ public final class ModelManagerAgent {
     private static final int DOWNLOAD_BUFFER_BYTES = 64 * 1024;
     private static final long DOWNLOAD_SAFETY_BYTES = 512L * 1024L * 1024L;
 
+    @FunctionalInterface
+    interface ModelValidator {
+        void validate(ModelDescriptor descriptor, Path modelRoot) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface ModelFileUriResolver {
+        java.net.URI resolve(ModelDescriptor descriptor, ModelFile file);
+    }
+
     private final Path modelsDirectory;
     private final DependencyAgent dependencyAgent;
+    private final ModelValidator validator;
+    private final ModelFileUriResolver uriResolver;
     private final ObjectMapper mapper;
     private final HttpClient httpClient;
 
     public ModelManagerAgent(Path modelsDirectory, DependencyAgent dependencyAgent) {
+        this(modelsDirectory, dependencyAgent, ModelManagerAgent::validateLoadable, ModelManagerAgent::huggingFaceUri);
+    }
+
+    ModelManagerAgent(
+            Path modelsDirectory,
+            DependencyAgent dependencyAgent,
+            ModelValidator validator,
+            ModelFileUriResolver uriResolver
+    ) {
         this.modelsDirectory = modelsDirectory;
         this.dependencyAgent = dependencyAgent;
+        this.validator = validator;
+        this.uriResolver = uriResolver;
         this.mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
         this.httpClient = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.ALWAYS)
@@ -150,7 +173,7 @@ public final class ModelManagerAgent {
             throw new InterruptedException("Download canceled.");
         }
         listener.onProgress(0.96, "Checking model...");
-        validateLoadable(descriptor);
+        validator.validate(descriptor, root);
 
         markInstalled(descriptor);
         listener.onProgress(1.0, "Model ready.");
@@ -188,7 +211,7 @@ public final class ModelManagerAgent {
         long existingBytes = Files.isRegularFile(temp) ? Files.size(temp) : 0L;
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(
-                file.downloadUri(descriptor.repository(), descriptor.revision())
+                uriResolver.resolve(descriptor, file)
         ).GET();
         if (existingBytes > 0) {
             requestBuilder.header("Range", "bytes=" + existingBytes + "-");
@@ -244,8 +267,7 @@ public final class ModelManagerAgent {
         moveIntoPlace(temp, target);
     }
 
-    private void validateLoadable(ModelDescriptor descriptor) throws IOException {
-        Path root = modelRoot(descriptor);
+    private static void validateLoadable(ModelDescriptor descriptor, Path root) throws IOException {
         try {
             OrtEnvironment environment = OrtEnvironment.getEnvironment();
             try (OrtSession.SessionOptions options = new OrtSession.SessionOptions();
@@ -257,6 +279,10 @@ public final class ModelManagerAgent {
         } catch (OrtException | RuntimeException e) {
             throw new IOException("Model file is invalid. Delete and re-download.", e);
         }
+    }
+
+    private static java.net.URI huggingFaceUri(ModelDescriptor descriptor, ModelFile file) {
+        return file.downloadUri(descriptor.repository(), descriptor.revision());
     }
 
     private boolean isInstalledAtCurrentRevision(ModelStore store, ModelDescriptor descriptor) {
