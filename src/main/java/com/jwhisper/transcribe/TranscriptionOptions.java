@@ -13,7 +13,8 @@ public record TranscriptionOptions(
         Double logProbabilityThreshold,
         Double noSpeechThreshold,
         boolean conditionOnPreviousText,
-        String initialPrompt
+        String initialPrompt,
+        boolean skipSilence
 ) {
     public TranscriptionOptions {
         language = language == null || language.isBlank() || "auto".equalsIgnoreCase(language)
@@ -38,6 +39,15 @@ public record TranscriptionOptions(
         initialPrompt = initialPrompt == null || initialPrompt.isBlank() ? null : initialPrompt.trim();
     }
 
+    public TranscriptionOptions(
+            String language, TranscriptionTask task, boolean timestamps, int beamSize, List<Double> temperatures,
+            Double compressionRatioThreshold, Double logProbabilityThreshold, Double noSpeechThreshold,
+            boolean conditionOnPreviousText, String initialPrompt
+    ) {
+        this(language, task, timestamps, beamSize, temperatures, compressionRatioThreshold,
+                logProbabilityThreshold, noSpeechThreshold, conditionOnPreviousText, initialPrompt, false);
+    }
+
     public static TranscriptionOptions defaults() {
         return new TranscriptionOptions(
                 null,
@@ -56,30 +66,37 @@ public record TranscriptionOptions(
     public TranscriptionOptions withLanguage(String value) {
         return new TranscriptionOptions(value, task, timestamps, beamSize, temperatures,
                 compressionRatioThreshold, logProbabilityThreshold, noSpeechThreshold,
-                conditionOnPreviousText, initialPrompt);
+                conditionOnPreviousText, initialPrompt, skipSilence);
     }
 
     public TranscriptionOptions withTask(TranscriptionTask value) {
         return new TranscriptionOptions(language, value, timestamps, beamSize, temperatures,
                 compressionRatioThreshold, logProbabilityThreshold, noSpeechThreshold,
-                conditionOnPreviousText, initialPrompt);
+                conditionOnPreviousText, initialPrompt, skipSilence);
     }
 
     public TranscriptionOptions withTimestamps(boolean value) {
         return new TranscriptionOptions(language, task, value, beamSize, temperatures,
                 compressionRatioThreshold, logProbabilityThreshold, noSpeechThreshold,
-                conditionOnPreviousText, initialPrompt);
+                conditionOnPreviousText, initialPrompt, skipSilence);
     }
 
     public TranscriptionOptions withBeamSize(int value) {
         return new TranscriptionOptions(language, task, timestamps, value, temperatures,
                 compressionRatioThreshold, logProbabilityThreshold, noSpeechThreshold,
-                conditionOnPreviousText, initialPrompt);
+                conditionOnPreviousText, initialPrompt, skipSilence);
     }
 
     public TranscriptionOptions withInitialPrompt(String value) {
         return new TranscriptionOptions(language, task, timestamps, beamSize, temperatures,
                 compressionRatioThreshold, logProbabilityThreshold, noSpeechThreshold,
-                conditionOnPreviousText, value);
+                conditionOnPreviousText, value, skipSilence);
+    }
+
+    /** Run voice activity detection first and skip stretches without speech. */
+    public TranscriptionOptions withSkipSilence(boolean value) {
+        return new TranscriptionOptions(language, task, timestamps, beamSize, temperatures,
+                compressionRatioThreshold, logProbabilityThreshold, noSpeechThreshold,
+                conditionOnPreviousText, initialPrompt, value);
     }
 }

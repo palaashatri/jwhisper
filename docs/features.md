@@ -3,18 +3,22 @@
 ## Transcription core
 
 - Local Whisper ONNX transcription (greedy + beam-search decoding, temperature fallback, timestamp-based long-form seeking, initial prompts).
+- Optional voice activity detection (bundled Silero VAD) to skip silence; KV-cached decoding.
 - Language selection / auto-detection; `transcribe` and `translate`→English; English-only model guards.
 - UI-independent JVM core shared by desktop app and CLI.
 
 ## Formats & I/O
 
 - Export `TXT`, `SRT`, `VTT`, `JSON`; format inference + live switching with edit preservation.
-- Single-file and batch (multi-file / folder) transcription; CLI `--output-dir`; desktop queue + combined views + `Save all...`.
+- Subtitle cues wrapped to two lines of 42 characters and split when long.
+- Single-file and batch (multi-file / folder) transcription; CLI `--output-dir`; desktop queue + combined views + `Save each...`; a failed file does not stop the desktop queue (CLI: `--keep-going`).
 - Audio + video input (`wav`, `mp3`, `m4a`, `flac`, `ogg`, `aac`, `opus`, `wma`, `aiff`, `aif`, `caf`, `mp4`, `mkv`, `mov`, `webm`, `avi`, `m4v`) via `ffmpeg`.
 
 ## Desktop app (Swing)
 
 - Automatic first-run `tiny.en` setup.
+- Segment review with playback and click-to-seek; microphone recording (saved in `~/.jwhisper/recordings`).
+- `ffmpeg` found on `PATH` or in common install locations, or chosen with **File > Locate ffmpeg...**.
 - **Model Manager:** background downloads, cancellation, delete, default-model selection.
 - Obsidian Dark / Pearl Light themes; macOS appearance detection; persisted toggle.
 - Cross-platform app icons; full keyboard navigation; `--diagnostics`.
@@ -29,6 +33,7 @@
 
 - Revision-pinned catalog; SHA-256 verification; cancellable/resumable downloads; `~/.jwhisper/models`.
 - `tiny.en`, `base.en`, `small.en`, `medium`, `large-v3`, `large-v3-turbo`.
+- Quantized: `tiny.en-int8`, `base.en-int8`, `small.en-int8`, `large-v3-turbo-q4` (smaller downloads; not necessarily faster).
 
 ## Packaging & releases
 

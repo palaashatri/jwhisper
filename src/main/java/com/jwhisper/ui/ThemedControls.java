@@ -417,6 +417,7 @@ final class ThemedControls {
         private final String label;
         private UiTheme theme;
         private boolean selected;
+        private boolean locked;
         private boolean hovering;
         private Consumer<Boolean> onToggle;
 
@@ -497,6 +498,16 @@ final class ThemedControls {
             return selected;
         }
 
+        /** Locked means "on, and required": disabled, but it must not look switched off. */
+        void setLocked(boolean locked) {
+            this.locked = locked;
+            repaint();
+        }
+
+        boolean isLocked() {
+            return locked;
+        }
+
         void setSelected(boolean selected) {
             if (this.selected != selected) {
                 this.selected = selected;
@@ -512,7 +523,7 @@ final class ThemedControls {
         @Override
         public Dimension getPreferredSize() {
             FontMetrics fm = getFontMetrics(getFont());
-            return new Dimension(fm.stringWidth(label) + 36, 30);
+            return new Dimension(fm.stringWidth(label) + 50, 30);
         }
 
         @Override
@@ -530,6 +541,8 @@ final class ThemedControls {
             int h = getHeight();
             int arc = 10;
             boolean enabled = isEnabled();
+            boolean lockedOn = locked && selected;
+            enabled = enabled || lockedOn;
 
             Color fill;
             Color border;
@@ -575,6 +588,15 @@ final class ThemedControls {
             g2.setColor(textColor);
             int textY = (h - fm.getHeight()) / 2 + fm.getAscent();
             g2.drawString(label, dotX + dotSize + 7, textY);
+            if (lockedOn) {
+                int x = w - 17;
+                int y = h / 2 - 1;
+                g2.setStroke(new BasicStroke(1.3f));
+                g2.drawArc(x + 1, y - 6, 6, 8, 0, 180);
+                g2.drawLine(x + 1, y - 2, x + 1, y);
+                g2.drawLine(x + 7, y - 2, x + 7, y);
+                g2.fillRoundRect(x - 1, y, 11, 7, 2, 2);
+            }
             g2.dispose();
         }
 

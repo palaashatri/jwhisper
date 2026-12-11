@@ -2,7 +2,7 @@
 
 ## Desktop app
 
-Launch `JWhisper` (or `./run.sh` from source). `ffmpeg` must be on `PATH`.
+Launch `JWhisper` (or `./run.sh` from source). `ffmpeg` is looked up on `PATH` and in common install locations; **File > Locate ffmpeg...** or `JWHISPER_FFMPEG` overrides it.
 
 ### Single file
 
@@ -13,7 +13,13 @@ Launch `JWhisper` (or `./run.sh` from source). `ffmpeg` must be on `PATH`.
 ### Batch
 
 - Queue multiple files or a folder; per-file and combined batch views.
-- `Save all...` exports everything.
+- `Save each...` exports one file per input; a failed input is reported and the rest continue.
+
+### Review and record
+
+- **Review audio** lists segments; click one (or press Enter) to hear it.
+- **Record** captures the microphone, then transcribes the recording.
+- **Skip silence** runs voice activity detection first.
 
 ### Keyboard
 
@@ -56,7 +62,7 @@ Headless transcription via `com.jwhisper.cli.JWhisperCli`. From source:
 ./gradlew "-PjwhisperRuntime=cpu" cli --args="recordings/ --model tiny.en --format srt --output-dir subtitles/"
 ```
 
-Run `--help` for all flags: `--language`, `--task`, `--translate`, `--beam-size`, `--timestamps`, `--no-timestamps`, `--prompt`, `--format`, `--output`, `--output-dir`, `--provider`, `--device-id`, `--provider-fallback`, `--no-provider-fallback`, `--list-models`, `--diagnostics`, `--quiet`.
+Run `--help` for all flags: `--language`, `--task`, `--translate`, `--beam-size`, `--timestamps`, `--no-timestamps`, `--prompt`, `--vad`, `--keep-going`, `--format`, `--output`, `--output-dir`, `--provider`, `--device-id`, `--provider-fallback`, `--no-provider-fallback`, `--list-models`, `--diagnostics`, `--quiet`.
 
 Accepted inputs: common audio formats plus `mp4`, `mkv`, `mov`, `webm`, `avi`, `m4v`. `ffmpeg` extracts/resamples to mono 16 kHz.
 
@@ -64,7 +70,10 @@ Accepted inputs: common audio formats plus `mp4`, `mkv`, `mov`, `webm`, `avi`, `
 
 Stored in `~/.jwhisper/models`. Catalog (`--list-models`):
 
-- `tiny.en` (285 MB), `base.en` (294 MB), `small.en` (970 MB) — English-only
-- `medium` (3.2 GB), `large-v3` (6.5 GB), `large-v3-turbo` (4.1 GB) — multilingual + English translation
+- `tiny.en` (268 MB), `base.en` (489 MB), `small.en` (1.5 GB) — English-only
+- `medium` (4.7 GB), `large-v3` (6.2 GB), `large-v3-turbo` (3.9 GB) — multilingual + English translation
+- Quantized: `tiny.en-int8` (44 MB), `base.en-int8` (80 MB), `small.en-int8` (252 MB), `large-v3-turbo-q4` (762 MB)
+
+If `base.en`, `small.en` or `medium` was installed by v1.0, download it again to add the cached decoder; files already present are verified, not re-downloaded.
 
 Pinned immutable Hugging Face revisions; SHA-256 verified; cancellable/resumable downloads.

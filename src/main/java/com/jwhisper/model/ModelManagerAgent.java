@@ -197,18 +197,23 @@ public final class ModelManagerAgent {
             BooleanSupplier canceled
     ) throws IOException, InterruptedException {
         Files.createDirectories(target.getParent());
-        if (Files.isRegularFile(target)) {
-            long targetSize = Files.size(target);
-            boolean sizeMatches = file.expectedBytes() > 0 && targetSize == file.expectedBytes();
-            boolean hashMatches = !file.hasSha256() || sha256(target).equalsIgnoreCase(file.sha256());
-            if (sizeMatches && hashMatches) {
-                counter.add(targetSize);
-                listener.onProgress(counter.fraction(), "Verified " + target.getFileName());
-                return;
-            }
+        if (Files.isRegularFile(target) && isComplete(target, file)) {
+            counter.add(Files.size(target));
+            listener.onProgress(counter.fraction(), "Verified " + target.getFileName());
+            return;
         }
         Path temp = target.resolveSibling(target.getFileName() + ".download");
         long existingBytes = Files.isRegularFile(temp) ? Files.size(temp) : 0L;
+        if (file.expectedBytes() > 0 && existingBytes >= file.expectedBytes()) {
+            // A previous attempt stopped after the last byte: finish it without asking for an empty range.
+            if (isComplete(temp, file)) {
+                moveIntoPlace(temp, target);
+                counter.add(existingBytes);
+                return;
+            }
+            Files.delete(temp);
+            existingBytes = 0L;
+        }
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(
                 uriResolver.resolve(descriptor, file)
@@ -267,14 +272,31 @@ public final class ModelManagerAgent {
         moveIntoPlace(temp, target);
     }
 
+    /** Complete means every recorded property matches; a file with no recorded property is never trusted. */
+    private static boolean isComplete(Path path, ModelFile file) throws IOException {
+        if (file.expectedBytes() > 0 && Files.size(path) != file.expectedBytes()) {
+            return false;
+        }
+        if (file.hasSha256()) {
+            return sha256(path).equalsIgnoreCase(file.sha256());
+        }
+        return file.expectedBytes() > 0;
+    }
+
     private static void validateLoadable(ModelDescriptor descriptor, Path root) throws IOException {
+        String decoder = descriptor.mergedDecoderPath().orElse("onnx/decoder_model.onnx");
         try {
             OrtEnvironment environment = OrtEnvironment.getEnvironment();
-            try (OrtSession.SessionOptions options = new OrtSession.SessionOptions();
-                 OrtSession ignoredEncoder = environment.createSession(root.resolve("onnx/encoder_model.onnx").toString(), options);
-                 OrtSession.SessionOptions decoderOptions = new OrtSession.SessionOptions();
-                 OrtSession ignoredDecoder = environment.createSession(root.resolve("onnx/decoder_model.onnx").toString(), decoderOptions)) {
-                // Opening both sessions catches corrupt or incompatible model files.
+            try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+                // Basic optimization is enough to prove the graphs load; ONNX Runtime 1.26 fails to
+                // load some quantized decoders at higher levels.
+                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);
+                try (OrtSession ignoredEncoder = environment.createSession(
+                             root.resolve(descriptor.encoderPath()).toString(), options);
+                     OrtSession ignoredDecoder = environment.createSession(
+                             root.resolve(decoder).toString(), options)) {
+                    // Opening both sessions catches corrupt or incompatible model files.
+                }
             }
         } catch (OrtException | RuntimeException e) {
             throw new IOException("Model file is invalid. Delete and re-download.", e);

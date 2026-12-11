@@ -413,4 +413,26 @@ final class JWhisperCliTest {
                 null
         );
     }
+    @Test
+    void keepGoingTranscribesTheRemainingFilesAndStillReportsFailure() {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+        java.util.List<com.jwhisper.audio.AudioJob> jobs = java.util.List.of(
+                new com.jwhisper.audio.AudioJob(java.nio.file.Path.of("bad.wav"), null),
+                new com.jwhisper.audio.AudioJob(java.nio.file.Path.of("good.wav"), null));
+
+        int code = JWhisperCli.processBatchJobs(jobs, null, null, com.jwhisper.export.OutputFormat.TXT, false, true,
+                new java.io.PrintStream(out), new java.io.PrintStream(err), (job, listener) -> {
+                    if (job.file().toString().startsWith("bad")) {
+                        throw new java.io.IOException("unreadable");
+                    }
+                    return new com.jwhisper.transcribe.TranscriptionResult(
+                            "fine", "en", "transcribe", java.util.List.of(), "tiny.en", "CPU", null);
+                }, true);
+
+        org.junit.jupiter.api.Assertions.assertEquals(8, code);
+        org.junit.jupiter.api.Assertions.assertTrue(out.toString().contains("fine"));
+        org.junit.jupiter.api.Assertions.assertTrue(err.toString().contains("bad.wav: unreadable"));
+    }
+
 }

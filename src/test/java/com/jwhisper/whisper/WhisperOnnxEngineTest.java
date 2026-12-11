@@ -32,9 +32,9 @@ final class WhisperOnnxEngineTest {
     private static final int ES = 121;
     private static final int TRANSCRIBE = 130;
     private static final int TRANSLATE = 131;
-    private static final int HELLO = 200;
-    private static final int WORLD = 201;
-    private static final int REPEATED = 203;
+    private static final int HELLO = 50;
+    private static final int WORLD = 51;
+    private static final int REPEATED = 53;
     private static final int LOGIT_COUNT = 400;
 
     @TempDir
@@ -215,7 +215,7 @@ final class WhisperOnnxEngineTest {
                 new WhisperPreprocessorConfig(80, 160, 400, 16_000, 100, 16_000));
         WhisperModelAssets assets = new WhisperModelAssets(extractor, generationConfig(multilingual), tokenizer());
         float[] samples = new float[sampleCount];
-        WhisperOnnxEngine engine = WhisperOnnxEngine.forTesting(assets, inference, file -> samples);
+        WhisperOnnxEngine engine = WhisperOnnxEngine.forTesting(assets, inference, file -> com.jwhisper.audio.PcmAudio.of(samples));
         configure.accept(engine);
         try {
             TranscriptionJob job = new TranscriptionJob(
@@ -267,9 +267,9 @@ final class WhisperOnnxEngineTest {
         appendToken(vocab, "<|translate|>", TRANSLATE);
         appendToken(vocab, "hello", HELLO);
         appendToken(vocab, " world", WORLD);
-        appendToken(vocab, " again", 202);
+        appendToken(vocab, " again", 52);
         appendToken(vocab, "a".repeat(1000), REPEATED);
-        int id = 300;
+        int id = 60;
         for (String character : List.of("\u0120", "h", "e", "l", "o", "p", "r", "m", "t")) {
             appendToken(vocab, character, id++);
         }

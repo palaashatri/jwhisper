@@ -41,11 +41,29 @@ public record ModelDescriptor(
     }
 
     public boolean isEnglishOnly() {
-        return id != null && id.toLowerCase(Locale.ROOT).endsWith(".en");
+        // Quantized variants keep the family name, for example "tiny.en-int8".
+        return id != null && id.toLowerCase(Locale.ROOT).matches(".*\\.en(-[a-z0-9]+)?");
     }
 
     public boolean isMultilingual() {
         return !isEnglishOnly();
+    }
+
+    /** Encoder graph for this variant, for example {@code onnx/encoder_model_int8.onnx}. */
+    public String encoderPath() {
+        return graphPath("onnx/encoder_model").orElse("onnx/encoder_model.onnx");
+    }
+
+    /** The single graph that serves both cached and uncached decoding, when the variant uses one. */
+    public java.util.Optional<String> mergedDecoderPath() {
+        return graphPath("onnx/decoder_model_merged");
+    }
+
+    private java.util.Optional<String> graphPath(String prefix) {
+        return files.stream()
+                .map(ModelFile::relativePath)
+                .filter(path -> path.startsWith(prefix) && path.endsWith(".onnx"))
+                .findFirst();
     }
 
     public String formattedSize() {

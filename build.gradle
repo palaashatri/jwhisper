@@ -202,6 +202,23 @@ tasks.register('packageAppImage', Exec) {
         }
         commandLine(cmd)
     }
+    doLast {
+        if (System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('mac')) {
+            // Recording needs a usage description; editing the plist means signing the bundle again.
+            def app = layout.buildDirectory.dir('package/JWhisper.app').get().asFile
+            def run = { List<String> command ->
+                def process = command.execute()
+                process.waitForProcessOutput(System.out, System.err)
+                if (process.exitValue() != 0) {
+                    throw new GradleException("Command failed: ${command.join(' ')}")
+                }
+            }
+            run(['/usr/libexec/PlistBuddy', '-c',
+                 'Add :NSMicrophoneUsageDescription string JWhisper records audio to transcribe it on this computer.',
+                 new File(app, 'Contents/Info.plist').absolutePath])
+            run(['codesign', '--force', '--deep', '--sign', '-', app.absolutePath])
+        }
+    }
 }
 
 tasks.register('packageDmg', Exec) {

@@ -1,14 +1,19 @@
 package com.jwhisper.deps;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class DependencyReport {
-    private final List<DependencyIssue> issues = new ArrayList<>();
+    private final List<DependencyIssue> issues = new CopyOnWriteArrayList<>();
 
     public void add(DependencyIssue issue) {
         issues.add(issue);
+    }
+
+    /** Clears the ffmpeg problem once the user has pointed the app at a working executable. */
+    public void resolveFfmpeg() {
+        issues.removeIf(issue -> issue.message().startsWith("ffmpeg"));
     }
 
     public List<DependencyIssue> issues() {

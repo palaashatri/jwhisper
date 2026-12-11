@@ -6,7 +6,10 @@ import ai.onnxruntime.OnnxValue;
 import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
+import ai.onnxruntime.TensorInfo;
 
+import java.nio.FloatBuffer;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,7 +19,9 @@ final class OnnxWhisperInference implements WhisperInference {
     private final OrtEnvironment environment;
     private final OrtSession encoderSession;
     private final OrtSession decoderSession;
+    /** The cached decoder; the same session as {@code decoderSession} for a merged graph. */
     private final OrtSession decoderWithPastSession;
+    private final boolean merged;
     private final String encoderInputName;
     private final String decoderInputIdsName;
     private final String decoderEncoderStatesName;
@@ -27,6 +32,7 @@ final class OnnxWhisperInference implements WhisperInference {
             OrtSession encoderSession,
             OrtSession decoderSession,
             OrtSession decoderWithPastSession,
+            boolean merged,
             String encoderInputName,
             String decoderInputIdsName,
             String decoderEncoderStatesName,
@@ -36,6 +42,7 @@ final class OnnxWhisperInference implements WhisperInference {
         this.encoderSession = encoderSession;
         this.decoderSession = decoderSession;
         this.decoderWithPastSession = decoderWithPastSession;
+        this.merged = merged;
         this.encoderInputName = encoderInputName;
         this.decoderInputIdsName = decoderInputIdsName;
         this.decoderEncoderStatesName = decoderEncoderStatesName;
@@ -53,18 +60,16 @@ final class OnnxWhisperInference implements WhisperInference {
 
     @Override
     public EncoderStates encode(float[][][] features, InferenceRunContext runContext) throws WhisperException {
-        try {
-            OnnxTensor input = OnnxTensor.createTensor(environment, features);
-            try (input;
-                 OrtSession.Result result = encoderSession.run(
-                         Map.of(encoderInputName, input),
-                         ((OnnxRunContext) runContext).runOptions())) {
-                Object value = result.get(0).getValue();
-                if (value instanceof float[][][] hiddenStates) {
-                    return new OnnxEncoderStates(environment, hiddenStates);
-                }
-                throw new WhisperException("Model file is invalid. Delete and re-download.");
+        try (OnnxTensor input = OnnxTensor.createTensor(environment, features)) {
+            // The result is kept open so its tensor feeds the decoder without a round trip through Java arrays.
+            OrtSession.Result result = encoderSession.run(
+                    Map.of(encoderInputName, input),
+                    ((OnnxRunContext) runContext).runOptions());
+            if (result.get(0) instanceof OnnxTensor hiddenStates) {
+                return new OnnxEncoderStates(result, hiddenStates);
             }
+            result.close();
+            throw new WhisperException("Model file is invalid. Delete and re-download.");
         } catch (OrtException e) {
             throw new WhisperException("Something went wrong while running the model.", e);
         }
@@ -77,16 +82,39 @@ final class OnnxWhisperInference implements WhisperInference {
         for (int i = 0; i < tokens.size(); i++) {
             inputIds[0][i] = tokens.get(i);
         }
-        try (OnnxTensor inputIdsTensor = OnnxTensor.createTensor(environment, inputIds)) {
-            Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
+        List<OnnxTensor> temporary = new ArrayList<>();
+        try {
+            OnnxTensor inputIdsTensor = OnnxTensor.createTensor(environment, inputIds);
+            temporary.add(inputIdsTensor);
+            Map<String, OnnxTensorLike> inputs = new LinkedHashMap<>();
             inputs.put(decoderInputIdsName, inputIdsTensor);
             inputs.put(decoderEncoderStatesName, ((OnnxEncoderStates) encoderStates).tensor());
+            if (merged) {
+                addEmptyCache(inputs, temporary);
+            }
             return new OnnxDecoderOutput(decoderSession.run(
                     inputs,
                     ((OnnxRunContext) runContext).runOptions()));
         } catch (OrtException e) {
             throw new WhisperException("Something went wrong while running the model.", e);
+        } finally {
+            temporary.forEach(OnnxTensor::close);
         }
+    }
+
+    /** A merged graph's first pass takes zero-length past tensors with the cache branch off. */
+    private void addEmptyCache(Map<String, OnnxTensorLike> inputs, List<OnnxTensor> temporary) throws OrtException {
+        for (var entry : decoderSession.getInputInfo().entrySet()) {
+            if (!entry.getKey().startsWith("past_key_values.")) continue;
+            long[] shape = ((TensorInfo) entry.getValue().getInfo()).getShape();
+            OnnxTensor empty = OnnxTensor.createTensor(
+                    environment, FloatBuffer.allocate(0), new long[]{1, shape[1], 0, shape[3]});
+            temporary.add(empty);
+            inputs.put(entry.getKey(), empty);
+        }
+        OnnxTensor useCache = OnnxTensor.createTensor(environment, new boolean[]{false});
+        temporary.add(useCache);
+        inputs.put("use_cache_branch", useCache);
     }
 
     @Override
@@ -98,11 +126,14 @@ final class OnnxWhisperInference implements WhisperInference {
             InferenceRunContext runContext
     ) throws WhisperException {
         long[][] inputIds = new long[][]{{lastToken}};
-        try (OnnxTensor inputIdsTensor = OnnxTensor.createTensor(environment, inputIds)) {
+        try (OnnxTensor inputIdsTensor = OnnxTensor.createTensor(environment, inputIds);
+             OnnxTensor useCache = OnnxTensor.createTensor(environment, new boolean[]{true})) {
             Map<String, OnnxTensorLike> inputs = new LinkedHashMap<>();
             for (String inputName : decoderWithPastSession.getInputNames()) {
                 if (inputName.equals(decoderWithPastInputIdsName)) {
                     inputs.put(inputName, inputIdsTensor);
+                } else if (inputName.equals("use_cache_branch")) {
+                    inputs.put(inputName, useCache);
                 } else if (inputName.equals("encoder_hidden_states")) {
                     inputs.put(inputName, ((OnnxEncoderStates) encoderStates).tensor());
                 } else if (inputName.startsWith("past_key_values.")) {
@@ -168,29 +199,10 @@ final class OnnxWhisperInference implements WhisperInference {
         }
     }
 
-    private static final class OnnxEncoderStates implements EncoderStates {
-        private final OrtEnvironment environment;
-        private final float[][][] hiddenStates;
-        private OnnxTensor tensor;
-
-        private OnnxEncoderStates(OrtEnvironment environment, float[][][] hiddenStates) {
-            this.environment = environment;
-            this.hiddenStates = hiddenStates;
-        }
-
-        private OnnxTensor tensor() throws OrtException {
-            if (tensor == null) {
-                tensor = OnnxTensor.createTensor(environment, hiddenStates);
-            }
-            return tensor;
-        }
-
+    private record OnnxEncoderStates(OrtSession.Result result, OnnxTensor tensor) implements EncoderStates {
         @Override
         public void close() {
-            if (tensor != null) {
-                tensor.close();
-                tensor = null;
-            }
+            result.close();
         }
     }
 
@@ -207,27 +219,26 @@ final class OnnxWhisperInference implements WhisperInference {
 
         @Override
         public float[] lastLogits() throws WhisperException {
-            float[][] sequence = logitsSequence();
-            return sequence[sequence.length - 1];
+            return row(Integer.MAX_VALUE);
         }
 
         @Override
         public float[] logitsAt(int position) throws WhisperException {
-            float[][] sequence = logitsSequence();
-            int safe = Math.max(0, Math.min(position, sequence.length - 1));
-            return sequence[safe];
+            return row(position);
         }
 
-        private float[][] logitsSequence() throws WhisperException {
+        /** Copies one [vocabulary] row out of the [1, sequence, vocabulary] logits tensor. */
+        private float[] row(int position) throws WhisperException {
             OnnxValue value = result.get("logits").orElseGet(() -> result.get(0));
-            Object raw;
-            try {
-                raw = value.getValue();
-            } catch (OrtException e) {
-                throw new WhisperException("Something went wrong while running the model.", e);
-            }
-            if (raw instanceof float[][][] logits && logits.length > 0 && logits[0].length > 0) {
-                return logits[0];
+            if (value instanceof OnnxTensor tensor) {
+                long[] shape = tensor.getInfo().getShape();
+                if (shape.length == 3 && shape[1] > 0) {
+                    int vocabulary = (int) shape[2];
+                    int safe = (int) Math.max(0, Math.min(position, shape[1] - 1));
+                    float[] row = new float[vocabulary];
+                    tensor.getFloatBuffer().get(safe * vocabulary, row);
+                    return row;
+                }
             }
             throw new WhisperException("Model file is invalid. Delete and re-download.");
         }
