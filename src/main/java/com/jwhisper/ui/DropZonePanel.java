@@ -49,15 +49,14 @@ final class DropZonePanel extends JPanel implements Accessible {
     private UiTheme theme = UiTheme.current();
     private boolean hovering;
     private boolean dragOver;
+    private boolean compact;
 
     DropZonePanel(Runnable onClick, Consumer<List<Path>> onDrop) {
         this.onClick = onClick;
         this.onDrop = onDrop;
         setOpaque(false);
         setFocusable(true);
-        setPreferredSize(new Dimension(840, 126));
-        setMinimumSize(new Dimension(520, 114));
-        setMaximumSize(new Dimension(Integer.MAX_VALUE, 138));
+        applySize(126, 114, 138);
         UiTheme.syncInteractiveCursor(this);
         setToolTipText("Drop audio, video, or a folder of media files — or click / press Enter to browse");
 
@@ -85,6 +84,31 @@ final class DropZonePanel extends JPanel implements Accessible {
                 repaint();
             }
         });
+    }
+
+    /** Shrinks to a slim bar once there is a transcript to read. */
+    void setCompact(boolean compact) {
+        if (this.compact == compact) {
+            return;
+        }
+        this.compact = compact;
+        if (compact) {
+            applySize(44, 44, 44);
+        } else {
+            applySize(126, 114, 138);
+        }
+        revalidate();
+        repaint();
+    }
+
+    boolean isCompact() {
+        return compact;
+    }
+
+    private void applySize(int preferred, int minimum, int maximum) {
+        setPreferredSize(new Dimension(840, preferred));
+        setMinimumSize(new Dimension(520, minimum));
+        setMaximumSize(new Dimension(Integer.MAX_VALUE, maximum));
     }
 
     private void installKeyboardAndFocus() {
@@ -283,6 +307,16 @@ final class DropZonePanel extends JPanel implements Accessible {
             g2.setColor(UiTheme.withAlpha(theme.accentGlow(), 200));
             g2.setStroke(new BasicStroke(1.7f));
             g2.drawRoundRect(3, 3, w - 7, h - 7, arc - 4, arc - 4);
+        }
+
+        if (compact) {
+            String text = enabled ? "Drop more files here, or click to browse" : "Working...";
+            g2.setColor(enabled ? theme.text() : theme.muted());
+            g2.setFont(getFont().deriveFont(Font.BOLD, 13f));
+            FontMetrics metrics = g2.getFontMetrics();
+            g2.drawString(text, (w - metrics.stringWidth(text)) / 2, (h - metrics.getHeight()) / 2 + metrics.getAscent());
+            g2.dispose();
+            return;
         }
 
         int centerX = w / 2;

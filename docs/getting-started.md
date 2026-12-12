@@ -14,7 +14,7 @@ Verify with `ffmpeg -version`.
 
 Grab a prebuilt app for your platform from [Downloads](downloads.md). A Java 17 runtime is bundled; you don't need to install Java.
 
-- **Windows:** extract `jwhisper-1.0.0-windows-x64-cpu.zip`, run `JWhisper\JWhisper.exe`.
+- **Windows:** extract `jwhisper-1.1.0-windows-x64-cpu.zip`, run `JWhisper\JWhisper.exe`.
 - **macOS:** open the `.dmg`, drag `JWhisper.app` to `Applications`. First launch: right-click → **Open** (apps are unsigned).
 - **Linux:** extract the zip, run `JWhisper/bin/JWhisper`.
 

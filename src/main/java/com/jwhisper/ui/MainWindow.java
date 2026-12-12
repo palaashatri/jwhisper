@@ -2,9 +2,10 @@ package com.jwhisper.ui;
 
 import com.jwhisper.audio.AudioInputAgent;
 import com.jwhisper.audio.AudioJob;
+import com.jwhisper.audio.FfmpegLocator;
+import com.jwhisper.audio.MicrophoneRecorder;
 import com.jwhisper.deps.DependencyReport;
 import com.jwhisper.export.OutputFormat;
-import com.jwhisper.export.TranscriptionExporter;
 import com.jwhisper.model.ModelCatalog;
 import com.jwhisper.model.ModelDescriptor;
 import com.jwhisper.model.ModelDownloadListener;
@@ -17,7 +18,6 @@ import com.jwhisper.transcribe.TranscriptionListener;
 import com.jwhisper.transcribe.TranscriptionOptions;
 import com.jwhisper.transcribe.TranscriptionResult;
 import com.jwhisper.transcribe.TranscriptionTask;
-import com.jwhisper.transcribe.TranscriptionTimings;
 
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
@@ -41,10 +41,12 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -66,21 +68,15 @@ import java.awt.event.WindowEvent;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
-import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 
 public final class MainWindow extends JFrame {
     private static final String CUSTOM_LANGUAGE_SENTINEL = "__custom__";
@@ -146,6 +142,21 @@ public final class MainWindow extends JFrame {
             new BeamOption(5, "Beam 5")
     });
     private ThemedControls.TogglePillButton timestampsPill;
+    private ThemedControls.TogglePillButton skipSilencePill;
+    private final JLabel englishOnlyLabel =
+            new JLabel("English only. Choose a multilingual model for other languages or translation.");
+
+    // Review (segments + playback) and microphone
+    private static final String EDITOR_CARD = "editor";
+    private static final String REVIEW_CARD = "review";
+    private final CardLayout transcriptViews = new CardLayout();
+    private final JPanel transcriptStack = new JPanel(transcriptViews);
+    private final JButton reviewButton = new JButton("Review audio");
+    private ReviewPanel reviewPanel;
+    private boolean reviewing;
+    private final JButton recordButton = new JButton("Record");
+    private final MicrophoneRecorder recorder = new MicrophoneRecorder(
+            Path.of(System.getProperty("user.home"), ".jwhisper", "recordings"));
 
     private final JLabel promptLabel = new JLabel("Prompt");
     private ThemedControls.PlaceholderTextField promptField;
@@ -178,14 +189,15 @@ public final class MainWindow extends JFrame {
     private final JButton saveButton = new JButton("Save .txt...");
 
     // Active batch & result state (EDT-confined)
-    private final Deque<AudioJob> pendingQueue = new ArrayDeque<>();
-    private final List<CompletedItem> completedItems = new ArrayList<>();
-    private final Map<OutputFormat, String> combinedBatchEdits = new EnumMap<>(OutputFormat.class);
-    private final Map<OutputFormat, String> combinedSavedBaselines = new EnumMap<>(OutputFormat.class);
-    private int activeBatchTotal;
-    private int activeBatchIndex;
+    private final BatchSession batch = new BatchSession();
     private long activeRunGeneration;
     private boolean transcribing;
+    private boolean scanning;
+    private boolean disposed;
+    private boolean finishingRecording;
+    /** A save chooser is open; scan results wait so the batch being saved cannot change under it. */
+    private boolean saveDialogOpen;
+    private Runnable deferredScan;
     private boolean userTimestampsPreference = true;
     private boolean hasUnsavedManualEdits;
     private boolean programmaticTextUpdate;
@@ -208,7 +220,7 @@ public final class MainWindow extends JFrame {
         this.transcriptionAgent = transcriptionAgent;
         this.dependencyReport = dependencyReport;
         this.runtimeBadge = new ThemedControls.BadgePill(
-                formatRuntimeBadge(transcriptionAgent.activeProviderDisplayName()),
+                StatusText.runtimeBadge(transcriptionAgent.activeProviderDisplayName()),
                 theme,
                 true
         );
@@ -251,17 +263,67 @@ public final class MainWindow extends JFrame {
     public void showStartupMessages() {
         if (dependencyReport.hasIssues()) {
             setStatus(dependencyReport.firstUserMessage(), StatusTone.WARNING);
-            JOptionPane.showMessageDialog(
-                    this,
-                    dependencyReport.firstUserMessage(),
-                    "JWhisper",
-                    JOptionPane.WARNING_MESSAGE,
-                    AppIcons.hiDpiIcon(48)
-            );
+            boolean ffmpegMissing = dependencyReport.firstUserMessage().startsWith("ffmpeg");
+            Object[] options = ffmpegMissing ? new Object[]{"Locate ffmpeg...", "Not now"} : new Object[]{"OK"};
+            int choice = JOptionPane.showOptionDialog(
+                    this, dependencyReport.firstUserMessage(), "JWhisper", JOptionPane.DEFAULT_OPTION,
+                    JOptionPane.WARNING_MESSAGE, AppIcons.hiDpiIcon(48), options, options[0]);
+            if (ffmpegMissing && choice == 0) {
+                locateFfmpeg();
+            }
         }
         if (modelCombo.getItemCount() == 0) {
             startInitialTinySetup();
         }
+    }
+
+    private void locateFfmpeg() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Locate the ffmpeg executable");
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        Path selected = chooser.getSelectedFile().toPath();
+        if (!selected.getFileName().toString().toLowerCase(Locale.ROOT).startsWith("ffmpeg")
+                || !Files.isExecutable(selected)) {
+            setStatus("That is not an ffmpeg executable.", StatusTone.WARNING);
+            return;
+        }
+        setStatus("Checking ffmpeg...", StatusTone.ACCENT);
+        // Starting the program can take a moment, so the probe stays off the event thread.
+        new SwingWorker<Boolean, Void>() {
+            @Override
+            protected Boolean doInBackground() {
+                return FfmpegLocator.responds(selected);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    if (!get()) {
+                        setStatus("That file did not run as ffmpeg. The previous setting is unchanged.", StatusTone.WARNING);
+                        return;
+                    }
+                    FfmpegLocator locator = new FfmpegLocator();
+                    locator.save(selected);
+                    Path effective = locator.find().orElse(null);
+                    if (effective != null && !effective.toAbsolutePath().normalize()
+                            .equals(selected.toAbsolutePath().normalize())) {
+                        setStatus("Saved, but the JWHISPER_FFMPEG setting takes precedence and uses " + effective + ".",
+                                StatusTone.WARNING);
+                        return;
+                    }
+                    dependencyReport.resolveFfmpeg();
+                    setStatus("Using ffmpeg at " + selected, StatusTone.SUCCESS);
+                } catch (IOException e) {
+                    setStatus("Could not save the ffmpeg location.", StatusTone.WARNING);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException e) {
+                    setStatus("Could not check that file.", StatusTone.WARNING);
+                }
+            }
+        }.execute();
     }
 
     public void openModelManagerDialog() {
@@ -318,6 +380,11 @@ public final class MainWindow extends JFrame {
         theme.styleButton(manageModelsButton, UiTheme.ButtonRole.NORMAL);
         taskGroup.setTheme(theme);
         timestampsPill.setTheme(theme);
+        skipSilencePill.setTheme(theme);
+        englishOnlyLabel.setForeground(theme.muted());
+        reviewPanel.setTheme(theme);
+        theme.styleButton(reviewButton, UiTheme.ButtonRole.SUBTLE);
+        theme.styleButton(recordButton, UiTheme.ButtonRole.NORMAL);
         promptField.setTheme(theme);
 
         dropZone.setTheme(theme);
@@ -376,6 +443,9 @@ public final class MainWindow extends JFrame {
 
         fileMenu.add(menuOpenItem);
         fileMenu.add(menuModelsItem);
+        JMenuItem locateItem = new JMenuItem("Locate ffmpeg...");
+        locateItem.addActionListener(e -> locateFfmpeg());
+        fileMenu.add(locateItem);
         fileMenu.addSeparator();
         fileMenu.add(menuSaveItem);
         fileMenu.add(menuSaveBatchItem);
@@ -488,53 +558,27 @@ public final class MainWindow extends JFrame {
         if (programmaticTextUpdate || transcribing) {
             return;
         }
-        if (completedItems.isEmpty() || formatGroup == null) {
+        if (batch.isEmpty() || formatGroup == null) {
             hasUnsavedManualEdits = !transcriptArea.getText().isBlank();
             return;
         }
-        OutputFormat format = formatGroup.selectedValue();
-        BatchViewItem viewItem = (BatchViewItem) batchViewCombo.getSelectedItem();
-        int selectedIndex = viewItem == null ? (completedItems.size() == 1 ? 0 : -1) : viewItem.index();
-        String currentText = transcriptArea.getText();
-        if (selectedIndex >= 0 && selectedIndex < completedItems.size()) {
-            CompletedItem item = completedItems.get(selectedIndex);
-            item.savedBaselineByFormat().computeIfAbsent(format, fmt -> defaultRenderedItem(item, fmt));
-            item.editedByFormat().put(format, currentText);
-        } else {
-            combinedSavedBaselines.computeIfAbsent(format, this::defaultRenderedCombined);
-            combinedBatchEdits.put(format, currentText);
-        }
+        batch.edit(selectedView(), formatGroup.selectedValue(), transcriptArea.getText(), timestampsPill.isSelected());
         recomputeUnsavedManualEdits();
     }
 
     private void recomputeUnsavedManualEdits() {
-        if (completedItems.isEmpty()) {
-            hasUnsavedManualEdits = !transcriptArea.getText().isBlank();
-            return;
+        hasUnsavedManualEdits = batch.isEmpty()
+                ? !transcriptArea.getText().isBlank()
+                : batch.hasUnsavedEdits();
+    }
+
+    /** The batch item shown in the editor, or {@link BatchSession#COMBINED}. */
+    private int selectedView() {
+        BatchViewItem item = (BatchViewItem) batchViewCombo.getSelectedItem();
+        if (item != null) {
+            return item.index();
         }
-        for (CompletedItem item : completedItems) {
-            for (Map.Entry<OutputFormat, String> entry : item.editedByFormat().entrySet()) {
-                OutputFormat fmt = entry.getKey();
-                String baseline = item.savedBaselineByFormat().containsKey(fmt)
-                        ? item.savedBaselineByFormat().get(fmt)
-                        : defaultRenderedItem(item, fmt);
-                if (!Objects.equals(entry.getValue(), baseline)) {
-                    hasUnsavedManualEdits = true;
-                    return;
-                }
-            }
-        }
-        for (Map.Entry<OutputFormat, String> entry : combinedBatchEdits.entrySet()) {
-            OutputFormat fmt = entry.getKey();
-            String baseline = combinedSavedBaselines.containsKey(fmt)
-                    ? combinedSavedBaselines.get(fmt)
-                    : defaultRenderedCombined(fmt);
-            if (!Objects.equals(entry.getValue(), baseline)) {
-                hasUnsavedManualEdits = true;
-                return;
-            }
-        }
-        hasUnsavedManualEdits = false;
+        return batch.completed().size() == 1 ? 0 : BatchSession.COMBINED;
     }
 
     private void setProgrammaticText(String text) {
@@ -702,10 +746,12 @@ public final class MainWindow extends JFrame {
         timestampsPill.setToolTipText("Generate segment timestamps (required for SRT and VTT subtitles)");
         timestampsPill.setOnToggle(selected -> {
             userTimestampsPreference = selected;
-            if (!completedItems.isEmpty()) {
+            if (!batch.isEmpty()) {
                 renderCompletedOutput();
             }
         });
+        skipSilencePill = new ThemedControls.TogglePillButton("Skip silence", false, theme);
+        skipSilencePill.setToolTipText("Detect speech first and skip long silent stretches");
 
         GridBagConstraints oc = new GridBagConstraints();
         oc.gridy = 0;
@@ -714,6 +760,9 @@ public final class MainWindow extends JFrame {
         oc.gridx = 0;
         oc.insets = new Insets(0, 0, 0, 12);
         optionsBar.add(taskGroup, oc);
+        englishOnlyLabel.setFont(englishOnlyLabel.getFont().deriveFont(Font.PLAIN, 12f));
+        englishOnlyLabel.setVisible(false);
+        optionsBar.add(englishOnlyLabel, oc);
 
         oc.gridx = 1;
         oc.insets = new Insets(0, 0, 0, 6);
@@ -757,7 +806,11 @@ public final class MainWindow extends JFrame {
         );
         promptField.setPreferredSize(new Dimension(420, 31));
         promptLabel.setLabelFor(promptField);
-        card.add(promptField, c);
+        JPanel promptBar = new JPanel(new BorderLayout(10, 0));
+        promptBar.setOpaque(false);
+        promptBar.add(promptField, BorderLayout.CENTER);
+        promptBar.add(skipSilencePill, BorderLayout.EAST);
+        card.add(promptBar, c);
 
         return card;
     }
@@ -799,7 +852,13 @@ public final class MainWindow extends JFrame {
                 theme
         );
         formatGroup.setOnSelect(this::handleFormatChanged);
-        topBar.add(formatGroup, BorderLayout.EAST);
+        JPanel rightHeader = new JPanel(new BorderLayout(10, 0));
+        rightHeader.setOpaque(false);
+        reviewButton.setVisible(false);
+        reviewButton.addActionListener(event -> setReviewing(!reviewing));
+        rightHeader.add(reviewButton, BorderLayout.WEST);
+        rightHeader.add(formatGroup, BorderLayout.EAST);
+        topBar.add(rightHeader, BorderLayout.EAST);
         card.add(topBar, BorderLayout.NORTH);
 
         transcriptArea.setEditable(true);
@@ -809,7 +868,11 @@ public final class MainWindow extends JFrame {
         transcriptScroll = new JScrollPane(transcriptArea);
         transcriptScroll.setPreferredSize(new Dimension(860, 185));
         transcriptScroll.setMinimumSize(new Dimension(480, 130));
-        card.add(transcriptScroll, BorderLayout.CENTER);
+        reviewPanel = new ReviewPanel(theme, message -> setStatus(message, StatusTone.WARNING));
+        transcriptStack.setOpaque(false);
+        transcriptStack.add(transcriptScroll, EDITOR_CARD);
+        transcriptStack.add(reviewPanel, REVIEW_CARD);
+        card.add(transcriptStack, BorderLayout.CENTER);
 
         return card;
     }
@@ -858,6 +921,11 @@ public final class MainWindow extends JFrame {
         leftActions.add(copyButton);
         leftActions.add(Box.createHorizontalStrut(8));
         leftActions.add(clearButton);
+        leftActions.add(Box.createHorizontalStrut(8));
+        recordButton.setPreferredSize(new Dimension(110, 33));
+        recordButton.setMaximumSize(new Dimension(110, 33));
+        recordButton.setToolTipText("Record from the microphone, then transcribe the recording");
+        leftActions.add(recordButton);
         buttonRow.add(leftActions, BorderLayout.WEST);
 
         JPanel rightActions = new JPanel();
@@ -866,14 +934,14 @@ public final class MainWindow extends JFrame {
 
         batchSaveWrap.setOpaque(false);
         batchSaveWrap.setLayout(new BoxLayout(batchSaveWrap, BoxLayout.X_AXIS));
-        saveAllButton.setPreferredSize(new Dimension(164, 33));
-        saveAllButton.setMaximumSize(new Dimension(164, 33));
+        saveAllButton.setPreferredSize(new Dimension(176, 33));
+        saveAllButton.setMaximumSize(new Dimension(176, 33));
         batchSaveWrap.add(saveAllButton);
         batchSaveWrap.add(Box.createHorizontalStrut(8));
         batchSaveWrap.setVisible(false);
 
-        saveButton.setPreferredSize(new Dimension(152, 33));
-        saveButton.setMaximumSize(new Dimension(152, 33));
+        saveButton.setPreferredSize(new Dimension(188, 33));
+        saveButton.setMaximumSize(new Dimension(188, 33));
         rightActions.add(batchSaveWrap);
         rightActions.add(saveButton);
         buttonRow.add(rightActions, BorderLayout.EAST);
@@ -890,6 +958,7 @@ public final class MainWindow extends JFrame {
         saveButton.addActionListener(event -> saveTranscript());
         saveAllButton.addActionListener(event -> saveBatchToDirectory());
         cancelButton.addActionListener(event -> handleCancelAction());
+        recordButton.addActionListener(event -> toggleRecording());
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent event) {
@@ -898,6 +967,16 @@ public final class MainWindow extends JFrame {
 
             @Override
             public void windowClosed(WindowEvent event) {
+                disposed = true;
+                deferredScan = null;
+                reviewPanel.release();
+                if (recorder.isRecording()) {
+                    try {
+                        recorder.stop();
+                    } catch (IOException | InterruptedException e) {
+                        setStatus("Recording could not be saved.", StatusTone.WARNING);
+                    }
+                }
                 downloadService.removeListener(downloadListener);
                 downloadService.close();
                 transcriptionAgent.close();
@@ -914,13 +993,13 @@ public final class MainWindow extends JFrame {
     private void handleCancelAction() {
         if (transcribing) {
             activeRunGeneration++;
-            pendingQueue.clear();
+            batch.cancelPending();
             transcriptionAgent.cancel();
             setWorking(false);
-            if (!completedItems.isEmpty()) {
+            if (!batch.isEmpty()) {
                 populateBatchSelector();
                 renderCompletedOutput();
-                setStatus("Canceled  ·  " + completedItems.size() + " completed file(s) retained.", StatusTone.WARNING);
+                setStatus("Canceled  ·  " + batch.completed().size() + " completed file(s) retained.", StatusTone.WARNING);
             } else {
                 setStatus("Canceled.", StatusTone.WARNING);
             }
@@ -957,7 +1036,7 @@ public final class MainWindow extends JFrame {
                 return false;
             }
             activeRunGeneration++;
-            pendingQueue.clear();
+            batch.cancelPending();
             transcriptionAgent.cancel();
             downloadService.cancelAllActive();
             hasUnsavedManualEdits = false;
@@ -1068,16 +1147,26 @@ public final class MainWindow extends JFrame {
         if (format == OutputFormat.SRT || format == OutputFormat.VTT) {
             timestampsPill.setSelected(true);
             timestampsPill.setEnabled(false);
+            timestampsPill.setLocked(true);
         } else {
+            timestampsPill.setLocked(false);
             timestampsPill.setSelected(userTimestampsPreference);
             timestampsPill.setEnabled(!transcribing);
         }
         updateEditorPresentation(format);
-        saveButton.setText("Save ." + format.extension() + "...");
-        saveAllButton.setText("Save all ." + format.extension() + "...");
-        if (!completedItems.isEmpty()) {
+        updateSaveLabels();
+        setReviewing(false);
+        if (!batch.isEmpty()) {
             renderCompletedOutput();
         }
+    }
+
+    private void updateSaveLabels() {
+        String extension = "." + formatGroup.selectedValue().extension() + "...";
+        boolean many = batch.completed().size() > 1;
+        String scope = !many ? "" : selectedView() == BatchSession.COMBINED ? "combined " : "this ";
+        saveButton.setText("Save " + scope + extension);
+        saveAllButton.setText("Save each " + extension);
     }
 
     private void updateEditorPresentation(OutputFormat format) {
@@ -1116,7 +1205,7 @@ public final class MainWindow extends JFrame {
         if (!hasModels && downloadService.activeDownloads().isEmpty()) {
             setStatus("No models installed  ·  Open Manage models to install one.", StatusTone.WARNING);
         } else if (!dependencyReport.hasIssues() && !transcribing && downloadService.activeDownloads().isEmpty()) {
-            if (completedItems.isEmpty() && currentStatusTone != StatusTone.WARNING) {
+            if (batch.isEmpty() && currentStatusTone != StatusTone.WARNING) {
                 setStatus("Ready.", StatusTone.SUCCESS);
             }
         }
@@ -1148,6 +1237,7 @@ public final class MainWindow extends JFrame {
                 suppressLanguagePrompt = false;
             }
             languageCombo.setEnabled(false);
+            showEnglishOnlyHint(true);
             languageCombo.setToolTipText("English-only (.en) model selected. Install a multilingual model for other languages.");
         } else {
             if (languageLockedByEnglishModel) {
@@ -1159,11 +1249,19 @@ public final class MainWindow extends JFrame {
                     suppressLanguagePrompt = false;
                 }
             }
+            showEnglishOnlyHint(false);
             taskGroup.setEnabled(!transcribing);
             taskGroup.setToolTipText("Transcribe in the spoken language or translate speech into English");
             languageCombo.setEnabled(!transcribing);
             languageCombo.setToolTipText("Select spoken language or leave on Auto-detect");
         }
+    }
+
+    private void showEnglishOnlyHint(boolean englishOnly) {
+        englishOnlyLabel.setVisible(englishOnly);
+        taskGroup.setVisible(!englishOnly);
+        languageLabel.setVisible(!englishOnly);
+        languageCombo.setVisible(!englishOnly);
     }
 
     private void startInitialTinySetup() {
@@ -1207,10 +1305,45 @@ public final class MainWindow extends JFrame {
     }
 
     private void handleDroppedPaths(List<Path> paths) {
-        if (transcribing) {
+        if (transcribing || scanning || finishingRecording || recorder.isRecording()) {
             return;
         }
-        AudioInputAgent.BatchSelection selection = audioInputAgent.collectMedia(paths);
+        scanning = true;
+        dropZone.setEnabled(false);
+        setStatus("Scanning...", StatusTone.ACCENT);
+        // Walking a large folder can take seconds, so it stays off the event thread.
+        new SwingWorker<AudioInputAgent.BatchSelection, Void>() {
+            @Override
+            protected AudioInputAgent.BatchSelection doInBackground() {
+                return audioInputAgent.collectMedia(paths);
+            }
+
+            @Override
+            protected void done() {
+                if (disposed) {
+                    return;
+                }
+                scanning = false;
+                dropZone.setEnabled(!transcribing);
+                Runnable apply = () -> {
+                    try {
+                        startSelection(get());
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException e) {
+                        setStatus("Could not read those files.", StatusTone.WARNING);
+                    }
+                };
+                if (saveDialogOpen) {
+                    deferredScan = apply;
+                } else {
+                    apply.run();
+                }
+            }
+        }.execute();
+    }
+
+    private void startSelection(AudioInputAgent.BatchSelection selection) {
         if (!selection.hasJobs()) {
             String message = selection.skipped().isEmpty()
                     ? "Unsupported media file. Try an audio or video file."
@@ -1220,6 +1353,53 @@ public final class MainWindow extends JFrame {
             return;
         }
         startBatchTranscription(selection.jobs(), selection.skipped());
+    }
+
+    private void toggleRecording() {
+        if (!recorder.isRecording()) {
+            if (transcribing || scanning) {
+                return;
+            }
+            try {
+                reviewPanel.release();
+                recorder.start();
+                recordButton.setText("Stop");
+                dropZone.setEnabled(false);
+                setStatus("Recording... press Stop to transcribe.", StatusTone.ACCENT);
+            } catch (Exception e) {
+                setStatus("Could not record: " + e.getMessage(), StatusTone.WARNING);
+            }
+            return;
+        }
+        recordButton.setEnabled(false);
+        finishingRecording = true; // no other media may start until this recording has been submitted
+        setStatus("Finishing the recording...", StatusTone.ACCENT);
+        // Closing the WAV can take a moment; do it off the event thread and only hand over a finished file.
+        new SwingWorker<Path, Void>() {
+            @Override
+            protected Path doInBackground() throws Exception {
+                return recorder.stop();
+            }
+
+            @Override
+            protected void done() {
+                finishingRecording = false;
+                if (disposed) {
+                    return;
+                }
+                recordButton.setText("Record");
+                recordButton.setEnabled(true);
+                dropZone.setEnabled(true);
+                try {
+                    handleDroppedPaths(List.of(get()));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    setStatus("Recording was interrupted and not transcribed.", StatusTone.WARNING);
+                } catch (ExecutionException e) {
+                    setStatus("Recording could not be saved: " + unwrap(e).getMessage(), StatusTone.WARNING);
+                }
+            }
+        }.execute();
     }
 
     private void startBatchTranscription(List<AudioJob> jobs, List<String> skippedWarnings) {
@@ -1267,14 +1447,10 @@ public final class MainWindow extends JFrame {
         activeRunGeneration++;
         long runGen = activeRunGeneration;
 
-        pendingQueue.clear();
-        pendingQueue.addAll(jobs);
-        completedItems.clear();
-        combinedBatchEdits.clear();
-        combinedSavedBaselines.clear();
+        setReviewing(false);
+        reviewPanel.release();
+        batch.start(jobs);
         hasUnsavedManualEdits = false;
-        activeBatchTotal = jobs.size();
-        activeBatchIndex = 0;
 
         batchSelectorWrap.setVisible(false);
         batchSaveWrap.setVisible(false);
@@ -1311,23 +1487,23 @@ public final class MainWindow extends JFrame {
                 .withTask(task)
                 .withBeamSize(beamSize)
                 .withTimestamps(timestamps)
-                .withInitialPrompt(prompt);
+                .withInitialPrompt(prompt)
+                .withSkipSilence(skipSilencePill.isSelected());
     }
 
     private void runNextBatchJob(ModelDescriptor model, TranscriptionOptions options, long runGen) {
         if (runGen != activeRunGeneration) {
             return;
         }
-        AudioJob nextJob = pendingQueue.pollFirst();
+        AudioJob nextJob = batch.next().orElse(null);
         if (nextJob == null) {
             finishBatchRun();
             return;
         }
-        activeBatchIndex++;
         setProgrammaticText("");
 
-        String prefix = activeBatchTotal > 1
-                ? "[" + activeBatchIndex + "/" + activeBatchTotal + "] " + nextJob.file().getFileName() + "  ·  "
+        String prefix = batch.total() > 1
+                ? "[" + batch.position() + "/" + batch.total() + "] " + nextJob.file().getFileName() + "  ·  "
                 : "";
         setStatus(prefix + "Preparing audio...", StatusTone.ACCENT);
 
@@ -1336,74 +1512,70 @@ public final class MainWindow extends JFrame {
                     if (runGen != activeRunGeneration) {
                         return;
                     }
-                    if (throwable != null) {
-                        pendingQueue.clear();
-                        setWorking(false);
-                        if (!completedItems.isEmpty()) {
-                            populateBatchSelector();
-                            renderCompletedOutput();
-                        }
-                        handleTranscriptionError(throwable);
-                        return;
-                    }
-                    completedItems.add(new CompletedItem(
-                            nextJob.file(),
-                            result,
-                            options.timestamps(),
-                            new EnumMap<>(OutputFormat.class),
-                            new EnumMap<>(OutputFormat.class)
-                    ));
-                    if (!pendingQueue.isEmpty()) {
-                        double completedFraction = activeBatchIndex / (double) Math.max(1, activeBatchTotal);
-                        progressBar.setValue((int) Math.round(completedFraction * 100.0));
-                        runNextBatchJob(model, options, runGen);
+                    if (throwable == null) {
+                        batch.complete(nextJob.file(), result, options.timestamps());
                     } else {
-                        finishBatchRun();
+                        String message = unwrap(throwable).getMessage();
+                        if (batch.total() == 1 || "Canceled.".equals(message)) {
+                            batch.cancelPending();
+                            setWorking(false);
+                            if (!batch.isEmpty()) {
+                                populateBatchSelector();
+                                renderCompletedOutput();
+                            }
+                            handleTranscriptionError(throwable);
+                            return;
+                        }
+                        // One bad file must not cost the rest of the batch.
+                        batch.fail(nextJob.file(), message == null ? "Something went wrong." : message);
                     }
+                    progressBar.setValue((int) Math.round(batch.position() * 100.0 / batch.total()));
+                    runNextBatchJob(model, options, runGen);
                 }));
     }
 
     private void finishBatchRun() {
         setWorking(false);
-        if (!completedItems.isEmpty()) {
-            String actualProvider = completedItems.get(completedItems.size() - 1).result().provider();
-            runtimeBadge.setText(formatRuntimeBadge(actualProvider));
+        List<BatchSession.Item> completed = batch.completed();
+        if (!completed.isEmpty()) {
+            String actualProvider = completed.get(completed.size() - 1).result().provider();
+            runtimeBadge.setText(StatusText.runtimeBadge(actualProvider));
             runtimeBadge.revalidate();
             runtimeBadge.repaint();
         }
         populateBatchSelector();
         renderCompletedOutput();
-        if (completedItems.size() == 1) {
-            CompletedItem singleItem = completedItems.get(0);
-            TranscriptionResult single = singleItem.result();
+        if (!batch.failures().isEmpty()) {
+            reportFailures();
+        } else if (completed.size() == 1) {
+            TranscriptionResult single = completed.get(0).result();
             if (single.text().isBlank()) {
-                setStatus("No speech detected  ·  " + formatMetrics(single), StatusTone.MUTED);
+                setStatus("No speech detected  ·  " + StatusText.metrics(single), StatusTone.MUTED);
             } else if (!warnIfTimedSubtitlesLackTimestamps()) {
-                setStatus("Done  ·  " + formatMetrics(single), StatusTone.SUCCESS);
+                setStatus("Done  ·  " + StatusText.metrics(single), StatusTone.SUCCESS);
             }
-        } else if (completedItems.size() > 1) {
-            double totalAudio = completedItems.stream()
-                    .map(CompletedItem::result)
-                    .map(TranscriptionResult::timings)
-                    .filter(t -> t != null)
-                    .mapToDouble(TranscriptionTimings::audioSeconds)
-                    .sum();
-            long totalMs = completedItems.stream()
-                    .map(CompletedItem::result)
-                    .map(TranscriptionResult::timings)
-                    .filter(t -> t != null)
-                    .mapToLong(TranscriptionTimings::totalMillis)
-                    .sum();
-            if (!warnIfTimedSubtitlesLackTimestamps()) {
-                setStatus(String.format(
-                        Locale.ROOT,
-                        "Batch complete  ·  %d files (%.1fs audio in %.2fs)",
-                        completedItems.size(),
-                        totalAudio,
-                        totalMs / 1000.0
-                ), StatusTone.SUCCESS);
-            }
+        } else if (completed.size() > 1 && !warnIfTimedSubtitlesLackTimestamps()) {
+            double audio = completed.stream().filter(item -> item.result().timings() != null)
+                    .mapToDouble(item -> item.result().timings().audioSeconds()).sum();
+            long millis = completed.stream().filter(item -> item.result().timings() != null)
+                    .mapToLong(item -> item.result().timings().totalMillis()).sum();
+            setStatus("Batch complete  ·  " + completed.size() + " files, " + StatusText.speed(audio, millis),
+                    StatusTone.SUCCESS);
         }
+    }
+
+    private void reportFailures() {
+        String summary = batch.completed().size() + " of " + batch.total() + " files transcribed, "
+                + batch.failures().size() + " failed.";
+        setStatus(summary, StatusTone.WARNING);
+        StringBuilder details = new StringBuilder(summary);
+        batch.failures().stream().limit(10).forEach(failure -> details.append('\n')
+                .append(failure.source().getFileName()).append(": ").append(failure.message()));
+        if (batch.failures().size() > 10) {
+            details.append("\n...and ").append(batch.failures().size() - 10).append(" more.");
+        }
+        JOptionPane.showMessageDialog(this, details.toString(), "JWhisper",
+                JOptionPane.WARNING_MESSAGE, AppIcons.hiDpiIcon(48));
     }
 
     private boolean warnIfTimedSubtitlesLackTimestamps() {
@@ -1411,7 +1583,7 @@ public final class MainWindow extends JFrame {
         if (format != OutputFormat.SRT && format != OutputFormat.VTT) {
             return false;
         }
-        boolean anyMissing = completedItems.stream().anyMatch(item -> !item.timestampsCaptured());
+        boolean anyMissing = batch.completed().stream().anyMatch(item -> !item.timestampsCaptured());
         if (anyMissing) {
             setStatus("Timestamps were disabled during transcription — enable Timestamps and re-transcribe for timed cues.",
                     StatusTone.WARNING);
@@ -1420,40 +1592,17 @@ public final class MainWindow extends JFrame {
         return false;
     }
 
-    private String formatMetrics(TranscriptionResult result) {
-        List<String> parts = new ArrayList<>();
-        TranscriptionTimings timings = result.timings();
-        if (timings != null && timings.audioSeconds() > 0) {
-            double rtf = timings.realTimeFactor();
-            parts.add(String.format(
-                    Locale.ROOT,
-                    "%.1fs audio in %.2fs (%.2f× RTF)",
-                    timings.audioSeconds(),
-                    timings.totalMillis() / 1000.0,
-                    rtf
-            ));
-        }
-        if (result.language() != null && !"und".equals(result.language())) {
-            parts.add("lang: " + result.language());
-        }
-        if (result.provider() != null && !"unknown".equals(result.provider())) {
-            parts.add(result.provider());
-        }
-        int segCount = result.segments().size();
-        parts.add(segCount + (segCount == 1 ? " segment" : " segments"));
-        return String.join("  ·  ", parts);
-    }
-
     private void populateBatchSelector() {
         suppressBatchComboEvent = true;
         try {
             DefaultComboBoxModel<BatchViewItem> model = new DefaultComboBoxModel<>();
-            if (completedItems.size() > 1) {
-                for (int i = 0; i < completedItems.size(); i++) {
-                    Path file = completedItems.get(i).sourceFile();
+            List<BatchSession.Item> completed = batch.completed();
+            if (completed.size() > 1) {
+                for (int i = 0; i < completed.size(); i++) {
+                    Path file = completed.get(i).sourceFile();
                     model.addElement(new BatchViewItem(i, (i + 1) + ". " + file.getFileName()));
                 }
-                model.addElement(new BatchViewItem(-1, "All files (" + completedItems.size() + " combined)"));
+                model.addElement(new BatchViewItem(BatchSession.COMBINED, "All files (" + completed.size() + " combined)"));
                 batchViewCombo.setModel(model);
                 batchViewCombo.setSelectedIndex(0);
                 batchSelectorWrap.setVisible(true);
@@ -1466,60 +1615,46 @@ public final class MainWindow extends JFrame {
         } finally {
             suppressBatchComboEvent = false;
         }
+        updateSaveLabels();
     }
 
     private void renderCompletedOutput() {
-        if (completedItems.isEmpty()) {
+        if (batch.isEmpty()) {
             updateActionButtons();
             return;
         }
-        OutputFormat format = formatGroup.selectedValue();
-        BatchViewItem viewItem = (BatchViewItem) batchViewCombo.getSelectedItem();
-        int selectedIndex = viewItem == null ? (completedItems.size() == 1 ? 0 : -1) : viewItem.index();
-
-        String rendered;
-        if (selectedIndex >= 0 && selectedIndex < completedItems.size()) {
-            CompletedItem item = completedItems.get(selectedIndex);
-            String edited = item.editedByFormat().get(format);
-            if (edited != null) {
-                rendered = edited;
-            } else {
-                rendered = defaultRenderedItem(item, format);
-                item.savedBaselineByFormat().put(format, rendered);
-            }
-        } else {
-            String editedCombined = combinedBatchEdits.get(format);
-            if (editedCombined != null) {
-                rendered = editedCombined;
-            } else {
-                rendered = defaultRenderedCombined(format);
-                combinedSavedBaselines.put(format, rendered);
-            }
-        }
-
-        setProgrammaticText(rendered);
+        setProgrammaticText(batch.text(selectedView(), formatGroup.selectedValue(), timestampsPill.isSelected()));
         recomputeUnsavedManualEdits();
         transcriptArea.setCaretPosition(0);
+        updateSaveLabels();
+        if (reviewing) {
+            showReview();
+        }
         warnIfTimedSubtitlesLackTimestamps();
         updateActionButtons();
     }
 
-    private String defaultRenderedItem(CompletedItem item, OutputFormat format) {
-        boolean includeTimestamps = item.timestampsCaptured()
-                && (format == OutputFormat.SRT || format == OutputFormat.VTT || timestampsPill.isSelected());
-        return TranscriptionExporter.render(item.result(), format, includeTimestamps).stripTrailing();
+    private void setReviewing(boolean review) {
+        reviewing = review && !batch.isEmpty() && selectedView() != BatchSession.COMBINED;
+        reviewButton.setText(reviewing ? "Back to text" : "Review audio");
+        if (reviewing) {
+            showReview();
+        }
+        if (!reviewing) {
+            // Hiding the card must not leave audio playing or a decode running behind it.
+            reviewPanel.release();
+        }
+        transcriptViews.show(transcriptStack, reviewing ? REVIEW_CARD : EDITOR_CARD);
     }
 
-    private String defaultRenderedCombined(OutputFormat format) {
-        boolean includeTimestamps = completedItems.stream().allMatch(CompletedItem::timestampsCaptured)
-                && (format == OutputFormat.SRT || format == OutputFormat.VTT || timestampsPill.isSelected());
-        List<TranscriptionExporter.BatchEntry> entries = completedItems.stream()
-                .map(item -> new TranscriptionExporter.BatchEntry(
-                        item.sourceFile().getFileName().toString(),
-                        item.result()
-                ))
-                .toList();
-        return TranscriptionExporter.renderBatch(entries, format, includeTimestamps).stripTrailing();
+    private void showReview() {
+        int view = selectedView();
+        if (view == BatchSession.COMBINED) {
+            setReviewing(false);
+            return;
+        }
+        BatchSession.Item item = batch.completed().get(view);
+        reviewPanel.show(item.sourceFile(), item.result().segments());
     }
 
     private void handleTranscriptionError(Throwable throwable) {
@@ -1561,9 +1696,11 @@ public final class MainWindow extends JFrame {
     private void updateActionButtons() {
         boolean hasText = !transcriptArea.getText().isBlank();
         boolean canCopy = !transcribing && hasText;
-        boolean canClear = !transcribing && (hasText || !completedItems.isEmpty());
+        boolean canClear = !transcribing && (hasText || !batch.isEmpty());
         boolean canSave = !transcribing && hasText;
-        boolean canSaveBatch = !transcribing && completedItems.size() > 1;
+        boolean canSaveBatch = !transcribing && batch.completed().size() > 1;
+        reviewButton.setVisible(!transcribing && !batch.isEmpty() && selectedView() != BatchSession.COMBINED);
+        dropZone.setCompact(transcribing || !batch.isEmpty() || hasText);
 
         copyButton.setEnabled(canCopy);
         clearButton.setEnabled(canClear);
@@ -1591,6 +1728,8 @@ public final class MainWindow extends JFrame {
         promptField.setEnabled(!busy);
         OutputFormat format = formatGroup.selectedValue();
         timestampsPill.setEnabled(!busy && format != OutputFormat.SRT && format != OutputFormat.VTT);
+        skipSilencePill.setEnabled(!busy);
+        recordButton.setEnabled(!busy);
         formatGroup.setEnabled(!busy);
         transcriptArea.setEditable(!busy);
         batchViewCombo.setEnabled(!busy);
@@ -1685,9 +1824,9 @@ public final class MainWindow extends JFrame {
             return;
         }
         activeRunGeneration++;
-        completedItems.clear();
-        combinedBatchEdits.clear();
-        combinedSavedBaselines.clear();
+        setReviewing(false);
+        reviewPanel.release();
+        batch.clear();
         hasUnsavedManualEdits = false;
         batchSelectorWrap.setVisible(false);
         batchSaveWrap.setVisible(false);
@@ -1697,6 +1836,28 @@ public final class MainWindow extends JFrame {
     }
 
     private void saveTranscript() {
+        withSaveDialog(this::saveTranscriptNow);
+    }
+
+    private void saveBatchToDirectory() {
+        withSaveDialog(this::saveBatchToDirectoryNow);
+    }
+
+    private void withSaveDialog(Runnable save) {
+        saveDialogOpen = true;
+        try {
+            save.run();
+        } finally {
+            saveDialogOpen = false;
+            Runnable pending = deferredScan;
+            deferredScan = null;
+            if (pending != null && !disposed) {
+                SwingUtilities.invokeLater(pending);
+            }
+        }
+    }
+
+    private void saveTranscriptNow() {
         String text = transcriptArea.getText();
         if (text.isBlank() || transcribing) {
             return;
@@ -1719,7 +1880,7 @@ public final class MainWindow extends JFrame {
         if (choice != JFileChooser.APPROVE_OPTION || chooser.getSelectedFile() == null) {
             return;
         }
-        Path target = ensureFormatExtension(chooser.getSelectedFile().toPath(), format);
+        Path target = TranscriptFiles.withExtension(chooser.getSelectedFile().toPath(), format);
         if (Files.exists(target)) {
             int overwrite = JOptionPane.showConfirmDialog(
                     this,
@@ -1736,15 +1897,8 @@ public final class MainWindow extends JFrame {
         try {
             String outputContent = text.endsWith("\n") ? text : text + System.lineSeparator();
             Files.writeString(target, outputContent, StandardCharsets.UTF_8);
-            if (!completedItems.isEmpty()) {
-                BatchViewItem viewItem = (BatchViewItem) batchViewCombo.getSelectedItem();
-                int selectedIndex = viewItem == null ? (completedItems.size() == 1 ? 0 : -1) : viewItem.index();
-                if (selectedIndex >= 0 && selectedIndex < completedItems.size()) {
-                    CompletedItem item = completedItems.get(selectedIndex);
-                    item.savedBaselineByFormat().put(format, text);
-                } else {
-                    combinedSavedBaselines.put(format, text);
-                }
+            if (!batch.isEmpty()) {
+                batch.markSaved(selectedView(), format, text);
                 recomputeUnsavedManualEdits();
             } else {
                 hasUnsavedManualEdits = false;
@@ -1756,24 +1910,15 @@ public final class MainWindow extends JFrame {
         }
     }
 
-    private static Path ensureFormatExtension(Path rawPath, OutputFormat format) {
-        String fileName = rawPath.getFileName().toString();
-        String expectedSuffix = "." + format.extension();
-        if (fileName.toLowerCase(Locale.ROOT).endsWith(expectedSuffix)) {
-            return rawPath;
-        }
-        return rawPath.resolveSibling(fileName + expectedSuffix);
-    }
-
-    private void saveBatchToDirectory() {
-        if (completedItems.isEmpty() || transcribing) {
+    private void saveBatchToDirectoryNow() {
+        if (batch.isEmpty() || transcribing) {
             return;
         }
         OutputFormat format = formatGroup.selectedValue();
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Choose folder for batch ." + format.extension() + " files");
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        Path firstParent = completedItems.get(0).sourceFile().getParent();
+        Path firstParent = batch.completed().get(0).sourceFile().getParent();
         if (firstParent != null && Files.isDirectory(firstParent)) {
             chooser.setCurrentDirectory(firstParent.toFile());
         }
@@ -1784,45 +1929,19 @@ public final class MainWindow extends JFrame {
         Path dir = chooser.getSelectedFile().toPath();
         try {
             Files.createDirectories(dir);
-            Set<Path> written = new HashSet<>();
-            for (CompletedItem item : completedItems) {
-                String edited = item.editedByFormat().get(format);
-                String rendered;
+            List<BatchSession.Item> completed = batch.completed();
+            for (int i = 0; i < completed.size(); i++) {
+                String edited = batch.editedText(i, format).orElse(null);
+                String rendered = edited == null
+                        ? batch.export(i, format, timestampsPill.isSelected())
+                        : edited.endsWith("\n") ? edited : edited + System.lineSeparator();
+                TranscriptFiles.writeNew(dir, TranscriptFiles.stem(completed.get(i).sourceFile()), format, rendered);
                 if (edited != null) {
-                    rendered = edited.endsWith("\n") ? edited : edited + System.lineSeparator();
-                } else {
-                    boolean includeTimestamps = item.timestampsCaptured()
-                            && (format == OutputFormat.SRT || format == OutputFormat.VTT || timestampsPill.isSelected());
-                    rendered = TranscriptionExporter.render(item.result(), format, includeTimestamps);
-                }
-                String stem = fileStem(item.sourceFile());
-                Path candidate = dir.resolve(stem + "." + format.extension()).toAbsolutePath().normalize();
-                int suffix = 2;
-                while (true) {
-                    while (Files.exists(candidate) || !written.add(candidate)) {
-                        candidate = dir.resolve(stem + "-" + suffix + "." + format.extension()).toAbsolutePath().normalize();
-                        suffix++;
-                    }
-                    try {
-                        Files.writeString(
-                                candidate,
-                                rendered,
-                                StandardCharsets.UTF_8,
-                                StandardOpenOption.CREATE_NEW,
-                                StandardOpenOption.WRITE
-                        );
-                        break;
-                    } catch (FileAlreadyExistsException ignored) {
-                        candidate = dir.resolve(stem + "-" + suffix + "." + format.extension()).toAbsolutePath().normalize();
-                        suffix++;
-                    }
-                }
-                if (edited != null) {
-                    item.savedBaselineByFormat().put(format, edited);
+                    batch.markSaved(i, format, edited);
                 }
             }
             recomputeUnsavedManualEdits();
-            setStatus("Saved " + written.size() + " ." + format.extension() + " files to " + dir.toAbsolutePath().normalize(),
+            setStatus("Saved " + completed.size() + " ." + format.extension() + " files to " + dir.toAbsolutePath().normalize(),
                     StatusTone.SUCCESS);
         } catch (IOException e) {
             JOptionPane.showMessageDialog(this, "Could not write batch files. Check folder permissions.",
@@ -1831,35 +1950,15 @@ public final class MainWindow extends JFrame {
     }
 
     private File suggestedSingleOutputFile(OutputFormat format) {
-        BatchViewItem viewItem = (BatchViewItem) batchViewCombo.getSelectedItem();
-        CompletedItem active = null;
-        if (completedItems.size() == 1) {
-            active = completedItems.get(0);
-        } else if (viewItem != null && viewItem.index() >= 0 && viewItem.index() < completedItems.size()) {
-            active = completedItems.get(viewItem.index());
+        if (batch.isEmpty()) {
+            return new File("transcript." + format.extension());
         }
-        if (active != null) {
-            String stem = fileStem(active.sourceFile());
-            Path parent = active.sourceFile().getParent();
-            if (parent != null) {
-                return parent.resolve(stem + "." + format.extension()).toFile();
-            }
-            return new File(stem + "." + format.extension());
-        }
-        if (completedItems.size() > 1) {
-            Path firstParent = completedItems.get(0).sourceFile().getParent();
-            if (firstParent != null) {
-                return firstParent.resolve("batch-transcripts." + format.extension()).toFile();
-            }
-            return new File("batch-transcripts." + format.extension());
-        }
-        return new File("transcript." + format.extension());
-    }
-
-    private static String fileStem(Path file) {
-        String name = file.getFileName().toString();
-        int dot = name.lastIndexOf('.');
-        return dot > 0 ? name.substring(0, dot) : name;
+        int view = selectedView();
+        boolean combined = view == BatchSession.COMBINED;
+        Path source = batch.completed().get(combined ? 0 : view).sourceFile();
+        String name = (combined ? "batch-transcripts" : TranscriptFiles.stem(source)) + "." + format.extension();
+        Path parent = source.getParent();
+        return parent == null ? new File(name) : parent.resolve(name).toFile();
     }
 
     private void setStatus(String message, StatusTone tone) {
@@ -1877,44 +1976,6 @@ public final class MainWindow extends JFrame {
             case WARNING -> theme.warning();
             case MUTED -> theme.muted();
         };
-    }
-
-    private static String formatRuntimeBadge(String providerName) {
-        if (providerName == null || providerName.isBlank()) {
-            return "CPU · LOCAL ONNX";
-        }
-        String lower = providerName.trim().toLowerCase(Locale.ROOT);
-        if (lower.contains("unavailable")) {
-            if (lower.contains("coreml")) {
-                return "COREML UNAVAILABLE";
-            }
-            if (lower.contains("cuda")) {
-                return "CUDA UNAVAILABLE";
-            }
-            if (lower.contains("tensorrt")) {
-                return "TENSORRT UNAVAILABLE";
-            }
-            if (lower.contains("rocm")) {
-                return "ROCM UNAVAILABLE";
-            }
-            if (lower.contains("gpu")) {
-                return "GPU UNAVAILABLE";
-            }
-            return "PROVIDER UNAVAILABLE";
-        }
-        if (lower.contains("coreml")) {
-            return "COREML · LOCAL ONNX";
-        }
-        if (lower.contains("cuda")) {
-            return "CUDA · LOCAL ONNX";
-        }
-        if (lower.contains("tensorrt")) {
-            return "TENSORRT · LOCAL ONNX";
-        }
-        if (lower.contains("rocm")) {
-            return "ROCM · LOCAL ONNX";
-        }
-        return "CPU · LOCAL ONNX";
     }
 
     private enum StatusTone {
@@ -1948,10 +2009,7 @@ public final class MainWindow extends JFrame {
                 if (runGen != activeRunGeneration) {
                     return;
                 }
-                double overall = activeBatchTotal <= 1
-                        ? fraction
-                        : ((activeBatchIndex - 1) + Math.max(0.0, Math.min(1.0, fraction))) / activeBatchTotal;
-                progressBar.setValue((int) Math.round(overall * 100.0));
+                progressBar.setValue((int) Math.round(batch.overallProgress(fraction) * 100.0));
             });
         }
 
@@ -1991,15 +2049,6 @@ public final class MainWindow extends JFrame {
             g2.fillRoundRect(0, 0, getWidth(), getHeight(), 3, 3);
             g2.dispose();
         }
-    }
-
-    private record CompletedItem(
-            Path sourceFile,
-            TranscriptionResult result,
-            boolean timestampsCaptured,
-            Map<OutputFormat, String> editedByFormat,
-            Map<OutputFormat, String> savedBaselineByFormat
-    ) {
     }
 
     private record LanguageOption(String code, String label) {

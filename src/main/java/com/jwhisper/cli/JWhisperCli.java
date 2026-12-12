@@ -204,7 +204,8 @@ public final class JWhisperCli {
                     out,
                     err,
                     (job, listener) -> transcription.transcribeResult(
-                            job, model, transcriptionOptions, listener).join()
+                            job, model, transcriptionOptions, listener).join(),
+                    options.keepGoing()
             );
         } catch (Exception e) {
             err.println("Transcription failed: " + firstMessage(e));
@@ -229,6 +230,23 @@ public final class JWhisperCli {
             PrintStream err,
             JobTranscriber transcriber
     ) {
+        return processBatchJobs(jobs, effectiveOutputFile, effectiveOutputDir, format, includeTimestamps,
+                quiet, out, err, transcriber, false);
+    }
+
+    static int processBatchJobs(
+            List<AudioJob> jobs,
+            Path effectiveOutputFile,
+            Path effectiveOutputDir,
+            OutputFormat format,
+            boolean includeTimestamps,
+            boolean quiet,
+            PrintStream out,
+            PrintStream err,
+            JobTranscriber transcriber,
+            boolean keepGoing
+    ) {
+        int failed = 0;
         List<TranscriptionExporter.BatchEntry> stdoutEntries = new ArrayList<>();
         Set<Path> usedOutputPaths = new HashSet<>();
         try {
@@ -238,36 +256,55 @@ public final class JWhisperCli {
                     err.printf(Locale.ROOT, "[%d/%d] %s%n", index + 1, jobs.size(), job.file().getFileName());
                 }
 
-                TranscriptionResult result = transcriber.transcribe(job, new ConsoleListener(quiet, err));
+                TranscriptionResult result;
+                try {
+                    result = transcriber.transcribe(job, new ConsoleListener(quiet, err));
+                } catch (Exception e) {
+                    if (!keepGoing) throw e;
+                    failed++;
+                    Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+                    err.println("Transcription failed for " + job.file().getFileName() + ": " + firstMessage(cause));
+                    continue;
+                }
 
-                if (effectiveOutputFile != null || effectiveOutputDir != null) {
-                    String rendered = TranscriptionExporter.render(result, format, includeTimestamps);
-                    Path normalizedTarget;
-                    if (effectiveOutputFile != null) {
-                        normalizedTarget = effectiveOutputFile.toAbsolutePath().normalize();
-                        Path parent = normalizedTarget.getParent();
-                        if (parent != null) {
-                            Files.createDirectories(parent);
+                try {
+                    if (effectiveOutputFile != null || effectiveOutputDir != null) {
+                        String rendered = TranscriptionExporter.render(result, format, includeTimestamps);
+                        Path normalizedTarget;
+                        if (effectiveOutputFile != null) {
+                            normalizedTarget = effectiveOutputFile.toAbsolutePath().normalize();
+                            Path parent = normalizedTarget.getParent();
+                            if (parent != null) {
+                                Files.createDirectories(parent);
+                            }
+                            Files.writeString(normalizedTarget, rendered, StandardCharsets.UTF_8);
+                        } else {
+                            Files.createDirectories(effectiveOutputDir);
+                            normalizedTarget = writeCollisionSafeBatchFile(
+                                    job.file(),
+                                    effectiveOutputDir,
+                                    format,
+                                    rendered,
+                                    usedOutputPaths
+                            );
                         }
-                        Files.writeString(normalizedTarget, rendered, StandardCharsets.UTF_8);
+                        if (!quiet) {
+                            err.println("Transcript written to " + normalizedTarget);
+                        }
                     } else {
-                        Files.createDirectories(effectiveOutputDir);
-                        normalizedTarget = writeCollisionSafeBatchFile(
-                                job.file(),
-                                effectiveOutputDir,
-                                format,
-                                rendered,
-                                usedOutputPaths
-                        );
+                        stdoutEntries.add(new TranscriptionExporter.BatchEntry(job.file().getFileName().toString(), result));
                     }
-                    if (!quiet) {
-                        err.println("Transcript written to " + normalizedTarget);
-                    }
-                } else {
-                    stdoutEntries.add(new TranscriptionExporter.BatchEntry(job.file().getFileName().toString(), result));
+                } catch (Exception e) {
+                    if (!keepGoing) throw e;
+                    failed++;
+                    err.println("Could not write the transcript for " + job.file().getFileName() + ": " + firstMessage(e));
                 }
             }
             flushStdoutEntries(out, stdoutEntries, format, includeTimestamps);
+            if (failed > 0) {
+                err.println(failed + " of " + jobs.size() + " files failed.");
+                return 8;
+            }
             return 0;
         } catch (Exception e) {
             flushStdoutEntries(out, stdoutEntries, format, includeTimestamps);
@@ -306,7 +343,8 @@ public final class JWhisperCli {
                 .withTask(options.task())
                 .withBeamSize(options.beamSize())
                 .withTimestamps(timestamps)
-                .withInitialPrompt(options.initialPrompt());
+                .withInitialPrompt(options.initialPrompt())
+                .withSkipSilence(options.vad());
     }
 
     static WhisperProviderConfig resolveProviderConfig(CliOptions options) {
@@ -486,6 +524,8 @@ public final class JWhisperCli {
         out.println("  --timestamps                  Include segment timestamps");
         out.println("  --no-timestamps               Disable segment timestamps (TXT/JSON only)");
         out.println("  --prompt <text>               Optional conditioning prompt / vocabulary hints");
+        out.println("  --vad                         Skip stretches without speech (voice activity detection)");
+        out.println("  --keep-going                  Continue a batch after a file fails (exit code is still 8)");
         out.println("  --format <txt|json|srt|vtt>   Output format (default: inferred from --output or txt)");
         out.println("  --output <file>               Write single-file transcript to UTF-8 file");
         out.println("  --output-dir <dir>            Write <name>.<ext> transcript file(s) into directory");
@@ -516,7 +556,9 @@ public final class JWhisperCli {
             String initialPrompt,
             WhisperExecutionProvider provider,
             Integer deviceId,
-            Boolean providerFallback
+            Boolean providerFallback,
+            boolean vad,
+            boolean keepGoing
     ) {
         OutputFormat resolvedFormat() {
             if (explicitFormat != null) {
@@ -572,6 +614,8 @@ public final class JWhisperCli {
             WhisperExecutionProvider provider = null;
             Integer deviceId = null;
             Boolean providerFallback = null;
+            boolean vad = false;
+            boolean keepGoing = false;
             boolean positionalOnly = false;
 
             for (int i = 0; i < args.length; i++) {
@@ -604,6 +648,8 @@ public final class JWhisperCli {
                     case "--translate" -> task = TranscriptionTask.TRANSLATE;
                     case "--beam-size" -> beamSize = parsePositiveInt(requireOptionValue(args, ++i, "--beam-size"), "--beam-size");
                     case "--timestamps" -> timestamps = Boolean.TRUE;
+                    case "--vad" -> vad = true;
+                    case "--keep-going" -> keepGoing = true;
                     case "--no-timestamps" -> timestamps = Boolean.FALSE;
                     case "--prompt", "--initial-prompt" -> initialPrompt = requireOptionValue(args, ++i, token);
                     case "--provider" -> provider = WhisperExecutionProvider.from(requireOptionValue(args, ++i, "--provider"));
@@ -621,7 +667,7 @@ public final class JWhisperCli {
                 return new CliOptions(
                         List.copyOf(inputs), model, download, output, outputDir, explicitFormat,
                         quiet, help, diagnostics, listModels, language, task, beamSize, timestamps,
-                        initialPrompt, provider, deviceId, providerFallback
+                        initialPrompt, provider, deviceId, providerFallback, vad, keepGoing
                 );
             }
 
@@ -635,7 +681,7 @@ public final class JWhisperCli {
             CliOptions parsed = new CliOptions(
                     List.copyOf(inputs), model, download, output, outputDir, explicitFormat,
                     quiet, false, false, false, language, task, beamSize, timestamps,
-                    initialPrompt, provider, deviceId, providerFallback
+                    initialPrompt, provider, deviceId, providerFallback, vad, keepGoing
             );
             OutputFormat resolvedFormat = parsed.resolvedFormat();
             if (Boolean.FALSE.equals(timestamps)

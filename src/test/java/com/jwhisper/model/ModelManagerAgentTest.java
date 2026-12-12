@@ -168,6 +168,35 @@ final class ModelManagerAgentTest {
         assertEquals(second.id(), manager.defaultModelId().orElseThrow());
     }
 
+    @Test
+    void retryDoesNotDownloadAlreadyCompletedFilesAgain() throws Exception {
+        ModelDescriptor descriptor = descriptor("config.json", "config-data", "onnx/encoder_model.onnx", "encoder");
+        serve("config.json", "config-data");
+        assertThrows(IOException.class, () -> manager.downloadModel(descriptor, (fraction, message) -> {
+        }));
+        served.remove("config.json");
+        serve("onnx/encoder_model.onnx", "encoder");
+
+        manager.downloadModel(descriptor, (fraction, message) -> {
+        });
+
+        assertTrue(manager.isInstalled(descriptor), "config.json must not be requested a second time");
+    }
+
+    @Test
+    void finishedPartialFileIsInstalledWithoutAnotherRequest() throws Exception {
+        ModelDescriptor descriptor = descriptor("onnx/decoder_model.onnx", "0123456789");
+        Path root = manager.modelRoot(descriptor);
+        Files.createDirectories(root.resolve("onnx"));
+        Files.writeString(root.resolve("onnx/decoder_model.onnx.download"), "0123456789");
+
+        manager.downloadModel(descriptor, (fraction, message) -> {
+        });
+
+        assertEquals("0123456789", Files.readString(root.resolve("onnx/decoder_model.onnx")));
+        assertTrue(rangeHeaders.isEmpty());
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath().substring("/files/".length());
         byte[] body = served.get(path);

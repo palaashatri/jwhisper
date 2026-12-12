@@ -81,15 +81,15 @@ public final class TranscriptionExporter {
             double maxEnd = 0.0;
             for (TranscriptionSegment segment : entry.result().segments()) {
                 if (segment.text().isBlank()) continue;
-                double start = cumulativeOffset + Math.max(0.0, segment.startSeconds());
-                double end = cumulativeOffset + Math.max(segment.startSeconds() + 0.001, segment.endSeconds());
                 maxEnd = Math.max(maxEnd, segment.endSeconds());
-                out.append(timestamp(start, true))
-                        .append(" --> ")
-                        .append(timestamp(end, true))
-                        .append('\n')
-                        .append(segment.text())
-                        .append("\n\n");
+                for (SubtitleLayout.Cue c : SubtitleLayout.cues(segment)) {
+                    out.append(timestamp(cumulativeOffset + Math.max(0.0, c.startSeconds()), true))
+                            .append(" --> ")
+                            .append(timestamp(cumulativeOffset + c.endSeconds(), true))
+                            .append('\n')
+                            .append(c.text())
+                            .append("\n\n");
+                }
             }
             double audioSec = entry.result().timings() == null ? 0.0 : entry.result().timings().audioSeconds();
             cumulativeOffset += Math.max(audioSec, maxEnd);
@@ -105,16 +105,16 @@ public final class TranscriptionExporter {
             double maxEnd = 0.0;
             for (TranscriptionSegment segment : entry.result().segments()) {
                 if (segment.text().isBlank()) continue;
-                double start = cumulativeOffset + Math.max(0.0, segment.startSeconds());
-                double end = cumulativeOffset + Math.max(segment.startSeconds() + 0.001, segment.endSeconds());
                 maxEnd = Math.max(maxEnd, segment.endSeconds());
-                out.append(cue++).append('\n')
-                        .append(timestamp(start, false))
-                        .append(" --> ")
-                        .append(timestamp(end, false))
-                        .append('\n')
-                        .append('[').append(entry.fileName()).append("] ").append(segment.text())
-                        .append("\n\n");
+                for (SubtitleLayout.Cue c : SubtitleLayout.cues(segment, entry.fileName().length() + 3)) {
+                    out.append(cue++).append('\n')
+                            .append(timestamp(cumulativeOffset + Math.max(0.0, c.startSeconds()), false))
+                            .append(" --> ")
+                            .append(timestamp(cumulativeOffset + c.endSeconds(), false))
+                            .append('\n')
+                            .append('[').append(entry.fileName()).append("] ").append(c.text())
+                            .append("\n\n");
+                }
             }
             double audioSec = entry.result().timings() == null ? 0.0 : entry.result().timings().audioSeconds();
             cumulativeOffset += Math.max(audioSec, maxEnd);
@@ -153,13 +153,15 @@ public final class TranscriptionExporter {
         int cue = 1;
         for (TranscriptionSegment segment : result.segments()) {
             if (segment.text().isBlank()) continue;
-            if (!vtt) out.append(cue++).append('\n');
-            out.append(timestamp(segment.startSeconds(), vtt))
-                    .append(" --> ")
-                    .append(timestamp(Math.max(segment.startSeconds() + 0.001, segment.endSeconds()), vtt))
-                    .append('\n')
-                    .append(segment.text())
-                    .append("\n\n");
+            for (SubtitleLayout.Cue c : SubtitleLayout.cues(segment)) {
+                if (!vtt) out.append(cue++).append('\n');
+                out.append(timestamp(c.startSeconds(), vtt))
+                        .append(" --> ")
+                        .append(timestamp(c.endSeconds(), vtt))
+                        .append('\n')
+                        .append(c.text())
+                        .append("\n\n");
+            }
         }
         return out.toString();
     }

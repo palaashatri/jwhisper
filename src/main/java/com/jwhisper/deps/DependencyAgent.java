@@ -62,7 +62,7 @@ public final class DependencyAgent {
     private boolean isFfmpegAvailable(Duration timeout) {
         Process process = null;
         try {
-            process = new ProcessBuilder("ffmpeg", "-version")
+            process = new ProcessBuilder(new com.jwhisper.audio.FfmpegLocator().command(), "-version")
                     .redirectErrorStream(true)
                     .start();
             boolean exited = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
