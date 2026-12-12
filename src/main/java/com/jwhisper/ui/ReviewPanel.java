@@ -83,7 +83,8 @@ final class ReviewPanel extends JPanel {
     void show(Path media, List<TranscriptionSegment> segments) {
         model.clear();
         segments.forEach(model::addElement);
-        if (media.equals(source) && player != null) {
+        if (media.equals(source)) {
+            // Ready, or still being prepared: either way another decode would only repeat the work.
             return;
         }
         release();
@@ -113,6 +114,7 @@ final class ReviewPanel extends JPanel {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException e) {
                     if (current == request) {
+                        source = null; // allow a retry instead of treating the failed preparation as pending
                         timeLabel.setText("Audio unavailable.");
                         report.accept(e.getCause().getMessage());
                     }
@@ -176,7 +178,9 @@ final class ReviewPanel extends JPanel {
         timeLabel.setText(clock(position) + " / " + clock(player.durationSeconds()));
         if (player.isPlaying()) {
             int index = segmentAt(position);
-            if (index >= 0 && index != list.getSelectedIndex()) {
+            if (index < 0) {
+                list.clearSelection();
+            } else if (index != list.getSelectedIndex()) {
                 list.setSelectedIndex(index);
                 list.ensureIndexIsVisible(index);
             }
@@ -185,7 +189,8 @@ final class ReviewPanel extends JPanel {
 
     private int segmentAt(double seconds) {
         for (int i = model.size() - 1; i >= 0; i--) {
-            if (model.get(i).startSeconds() <= seconds + 0.05) {
+            TranscriptionSegment segment = model.get(i);
+            if (segment.startSeconds() <= seconds + 0.05 && seconds < segment.endSeconds() + 0.05) {
                 return i;
             }
         }

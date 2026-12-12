@@ -29,10 +29,12 @@ public final class DependencyReport {
     }
 
     public String firstUserMessage() {
-        if (issues.isEmpty()) {
+        // One snapshot: resolveFfmpeg() can empty the list on another thread between the two reads.
+        List<DependencyIssue> snapshot = List.copyOf(issues);
+        if (snapshot.isEmpty()) {
             return "Ready.";
         }
-        DependencyIssue issue = issues.get(0);
+        DependencyIssue issue = snapshot.get(0);
         if (issue.hint() == null || issue.hint().isBlank()) {
             return issue.message();
         }

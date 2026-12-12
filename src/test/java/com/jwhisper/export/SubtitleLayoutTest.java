@@ -35,6 +35,33 @@ final class SubtitleLayoutTest {
     }
 
     @Test
+    void longSegmentsOfShortTextStillRespectTheCueDuration() {
+        List<SubtitleLayout.Cue> cues = SubtitleLayout.cues(segment("a".repeat(42) + " b", 0, 14));
+
+        assertTrue(cues.size() >= 2);
+        for (SubtitleLayout.Cue cue : cues) {
+            assertTrue(cue.endSeconds() - cue.startSeconds() <= 7.0 + 1e-9, cue.toString());
+        }
+    }
+
+    @Test
+    void zeroDurationSegmentsStayInOneCue() {
+        List<SubtitleLayout.Cue> cues = SubtitleLayout.cues(segment("字".repeat(100), 0, 0));
+
+        assertEquals(1, cues.size());
+    }
+
+    @Test
+    void aLabelPrefixIsCountedInTheLineWidth() {
+        String text = "x".repeat(20) + " " + "y".repeat(20) + " " + "z".repeat(20);
+        String label = "[clip.wav] ";
+
+        for (SubtitleLayout.Cue cue : SubtitleLayout.cues(segment(text, 0, 5), label.length())) {
+            assertTrue(cue.text().lines().allMatch(l -> l.length() + label.length() <= SubtitleLayout.LINE_CHARS), cue.text());
+        }
+    }
+
+    @Test
     void textWithoutSpacesIsCutByLength() {
         List<SubtitleLayout.Cue> cues = SubtitleLayout.cues(segment("字".repeat(100), 0, 5));
 

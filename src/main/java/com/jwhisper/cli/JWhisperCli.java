@@ -267,31 +267,37 @@ public final class JWhisperCli {
                     continue;
                 }
 
-                if (effectiveOutputFile != null || effectiveOutputDir != null) {
-                    String rendered = TranscriptionExporter.render(result, format, includeTimestamps);
-                    Path normalizedTarget;
-                    if (effectiveOutputFile != null) {
-                        normalizedTarget = effectiveOutputFile.toAbsolutePath().normalize();
-                        Path parent = normalizedTarget.getParent();
-                        if (parent != null) {
-                            Files.createDirectories(parent);
+                try {
+                    if (effectiveOutputFile != null || effectiveOutputDir != null) {
+                        String rendered = TranscriptionExporter.render(result, format, includeTimestamps);
+                        Path normalizedTarget;
+                        if (effectiveOutputFile != null) {
+                            normalizedTarget = effectiveOutputFile.toAbsolutePath().normalize();
+                            Path parent = normalizedTarget.getParent();
+                            if (parent != null) {
+                                Files.createDirectories(parent);
+                            }
+                            Files.writeString(normalizedTarget, rendered, StandardCharsets.UTF_8);
+                        } else {
+                            Files.createDirectories(effectiveOutputDir);
+                            normalizedTarget = writeCollisionSafeBatchFile(
+                                    job.file(),
+                                    effectiveOutputDir,
+                                    format,
+                                    rendered,
+                                    usedOutputPaths
+                            );
                         }
-                        Files.writeString(normalizedTarget, rendered, StandardCharsets.UTF_8);
+                        if (!quiet) {
+                            err.println("Transcript written to " + normalizedTarget);
+                        }
                     } else {
-                        Files.createDirectories(effectiveOutputDir);
-                        normalizedTarget = writeCollisionSafeBatchFile(
-                                job.file(),
-                                effectiveOutputDir,
-                                format,
-                                rendered,
-                                usedOutputPaths
-                        );
+                        stdoutEntries.add(new TranscriptionExporter.BatchEntry(job.file().getFileName().toString(), result));
                     }
-                    if (!quiet) {
-                        err.println("Transcript written to " + normalizedTarget);
-                    }
-                } else {
-                    stdoutEntries.add(new TranscriptionExporter.BatchEntry(job.file().getFileName().toString(), result));
+                } catch (Exception e) {
+                    if (!keepGoing) throw e;
+                    failed++;
+                    err.println("Could not write the transcript for " + job.file().getFileName() + ": " + firstMessage(e));
                 }
             }
             flushStdoutEntries(out, stdoutEntries, format, includeTimestamps);

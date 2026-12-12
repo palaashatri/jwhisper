@@ -12,6 +12,9 @@ import java.util.Arrays;
 
 /** Mono 16 kHz audio read in slices, so long recordings do not have to fit in the heap. */
 public interface PcmAudio extends AutoCloseable {
+    /** Largest sample count a slice's byte buffer can address (about 9 h 19 min at 16 kHz). */
+    int MAX_SAMPLES = Integer.MAX_VALUE / Float.BYTES;
+
     /** Total number of samples. */
     int length();
 
@@ -44,7 +47,12 @@ public interface PcmAudio extends AutoCloseable {
     static PcmAudio ofRawFloatFile(Path file) throws IOException {
         FileChannel channel = FileChannel.open(file, StandardOpenOption.READ);
         long samples = channel.size() / Float.BYTES;
-        int length = (int) Math.min(Integer.MAX_VALUE / Float.BYTES, samples);
+        if (samples > MAX_SAMPLES) {
+            channel.close();
+            throw new IOException("This recording is longer than " + MAX_SAMPLES / 16_000 / 3600
+                    + " hours, which is more than JWhisper can transcribe in one piece. Split it and try again.");
+        }
+        int length = (int) samples;
         return new PcmAudio() {
             @Override
             public int length() {

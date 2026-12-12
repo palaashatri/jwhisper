@@ -193,6 +193,10 @@ public final class MainWindow extends JFrame {
     private long activeRunGeneration;
     private boolean transcribing;
     private boolean scanning;
+    private boolean disposed;
+    /** A save chooser is open; scan results wait so the batch being saved cannot change under it. */
+    private boolean saveDialogOpen;
+    private Runnable deferredScan;
     private boolean userTimestampsPreference = true;
     private boolean hasUnsavedManualEdits;
     private boolean programmaticTextUpdate;
@@ -284,13 +288,41 @@ public final class MainWindow extends JFrame {
             setStatus("That is not an ffmpeg executable.", StatusTone.WARNING);
             return;
         }
-        try {
-            new FfmpegLocator().save(selected);
-            dependencyReport.resolveFfmpeg();
-            setStatus("Using ffmpeg at " + selected, StatusTone.SUCCESS);
-        } catch (IOException e) {
-            setStatus("Could not save the ffmpeg location.", StatusTone.WARNING);
-        }
+        setStatus("Checking ffmpeg...", StatusTone.ACCENT);
+        // Starting the program can take a moment, so the probe stays off the event thread.
+        new SwingWorker<Boolean, Void>() {
+            @Override
+            protected Boolean doInBackground() {
+                return FfmpegLocator.responds(selected);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    if (!get()) {
+                        setStatus("That file did not run as ffmpeg. The previous setting is unchanged.", StatusTone.WARNING);
+                        return;
+                    }
+                    FfmpegLocator locator = new FfmpegLocator();
+                    locator.save(selected);
+                    Path effective = locator.find().orElse(null);
+                    if (effective != null && !effective.toAbsolutePath().normalize()
+                            .equals(selected.toAbsolutePath().normalize())) {
+                        setStatus("Saved, but the JWHISPER_FFMPEG setting takes precedence and uses " + effective + ".",
+                                StatusTone.WARNING);
+                        return;
+                    }
+                    dependencyReport.resolveFfmpeg();
+                    setStatus("Using ffmpeg at " + selected, StatusTone.SUCCESS);
+                } catch (IOException e) {
+                    setStatus("Could not save the ffmpeg location.", StatusTone.WARNING);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException e) {
+                    setStatus("Could not check that file.", StatusTone.WARNING);
+                }
+            }
+        }.execute();
     }
 
     public void openModelManagerDialog() {
@@ -934,6 +966,8 @@ public final class MainWindow extends JFrame {
 
             @Override
             public void windowClosed(WindowEvent event) {
+                disposed = true;
+                deferredScan = null;
                 reviewPanel.release();
                 if (recorder.isRecording()) {
                     try {
@@ -1285,14 +1319,24 @@ public final class MainWindow extends JFrame {
 
             @Override
             protected void done() {
+                if (disposed) {
+                    return;
+                }
                 scanning = false;
                 dropZone.setEnabled(!transcribing);
-                try {
-                    startSelection(get());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                } catch (ExecutionException e) {
-                    setStatus("Could not read those files.", StatusTone.WARNING);
+                Runnable apply = () -> {
+                    try {
+                        startSelection(get());
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException e) {
+                        setStatus("Could not read those files.", StatusTone.WARNING);
+                    }
+                };
+                if (saveDialogOpen) {
+                    deferredScan = apply;
+                } else {
+                    apply.run();
                 }
             }
         }.execute();
@@ -1326,18 +1370,30 @@ public final class MainWindow extends JFrame {
             }
             return;
         }
-        try {
-            Path recording = recorder.stop();
-            recordButton.setText("Record");
-            dropZone.setEnabled(true);
-            handleDroppedPaths(List.of(recording));
-        } catch (IOException e) {
-            recordButton.setText("Record");
-            dropZone.setEnabled(true);
-            setStatus("Recording could not be saved.", StatusTone.WARNING);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        recordButton.setEnabled(false);
+        setStatus("Finishing the recording...", StatusTone.ACCENT);
+        // Closing the WAV can take a moment; do it off the event thread and only hand over a finished file.
+        new SwingWorker<Path, Void>() {
+            @Override
+            protected Path doInBackground() throws Exception {
+                return recorder.stop();
+            }
+
+            @Override
+            protected void done() {
+                recordButton.setText("Record");
+                recordButton.setEnabled(true);
+                dropZone.setEnabled(true);
+                try {
+                    handleDroppedPaths(List.of(get()));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    setStatus("Recording was interrupted and not transcribed.", StatusTone.WARNING);
+                } catch (ExecutionException e) {
+                    setStatus("Recording could not be saved: " + unwrap(e).getMessage(), StatusTone.WARNING);
+                }
+            }
+        }.execute();
     }
 
     private void startBatchTranscription(List<AudioJob> jobs, List<String> skippedWarnings) {
@@ -1578,6 +1634,10 @@ public final class MainWindow extends JFrame {
         if (reviewing) {
             showReview();
         }
+        if (!reviewing) {
+            // Hiding the card must not leave audio playing or a decode running behind it.
+            reviewPanel.release();
+        }
         transcriptViews.show(transcriptStack, reviewing ? REVIEW_CARD : EDITOR_CARD);
     }
 
@@ -1770,6 +1830,28 @@ public final class MainWindow extends JFrame {
     }
 
     private void saveTranscript() {
+        withSaveDialog(this::saveTranscriptNow);
+    }
+
+    private void saveBatchToDirectory() {
+        withSaveDialog(this::saveBatchToDirectoryNow);
+    }
+
+    private void withSaveDialog(Runnable save) {
+        saveDialogOpen = true;
+        try {
+            save.run();
+        } finally {
+            saveDialogOpen = false;
+            Runnable pending = deferredScan;
+            deferredScan = null;
+            if (pending != null && !disposed) {
+                SwingUtilities.invokeLater(pending);
+            }
+        }
+    }
+
+    private void saveTranscriptNow() {
         String text = transcriptArea.getText();
         if (text.isBlank() || transcribing) {
             return;
@@ -1822,7 +1904,7 @@ public final class MainWindow extends JFrame {
         }
     }
 
-    private void saveBatchToDirectory() {
+    private void saveBatchToDirectoryNow() {
         if (batch.isEmpty() || transcribing) {
             return;
         }

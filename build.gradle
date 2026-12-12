@@ -206,16 +206,22 @@ tasks.register('packageAppImage', Exec) {
         if (System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('mac')) {
             // Recording needs a usage description; editing the plist means signing the bundle again.
             def app = layout.buildDirectory.dir('package/JWhisper.app').get().asFile
-            def run = { List<String> command ->
+            def attempt = { List<String> command ->
                 def process = command.execute()
                 process.waitForProcessOutput(System.out, System.err)
-                if (process.exitValue() != 0) {
+                return process.exitValue() == 0
+            }
+            def run = { List<String> command ->
+                if (!attempt(command)) {
                     throw new GradleException("Command failed: ${command.join(' ')}")
                 }
             }
-            run(['/usr/libexec/PlistBuddy', '-c',
-                 'Add :NSMicrophoneUsageDescription string JWhisper records audio to transcribe it on this computer.',
-                 new File(app, 'Contents/Info.plist').absolutePath])
+            def plist = new File(app, 'Contents/Info.plist').absolutePath
+            def usage = 'JWhisper records audio to transcribe it on this computer.'
+            // Newer jpackage versions already write this key, and PlistBuddy's Add refuses an existing one.
+            if (!attempt(['/usr/libexec/PlistBuddy', '-c', "Set :NSMicrophoneUsageDescription ${usage}".toString(), plist])) {
+                run(['/usr/libexec/PlistBuddy', '-c', "Add :NSMicrophoneUsageDescription string ${usage}".toString(), plist])
+            }
             run(['codesign', '--force', '--deep', '--sign', '-', app.absolutePath])
         }
     }

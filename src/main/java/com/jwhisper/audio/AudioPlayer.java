@@ -19,6 +19,8 @@ public final class AudioPlayer implements AutoCloseable {
     private Thread thread;
     private volatile long position;
     private volatile boolean playing;
+    /** Bumped by every pause, so a worker that outlives its join can tell it no longer owns the state. */
+    private volatile int generation;
 
     private AudioPlayer(Path pcm) throws IOException {
         this.pcm = pcm;
@@ -56,7 +58,7 @@ public final class AudioPlayer implements AutoCloseable {
         pause();
         long target = Math.round(Math.max(0, seconds) * RATE) * 2;
         position = Math.min(target, bytes);
-        if (resume) {
+        if (resume && position < bytes) {
             try {
                 play();
             } catch (LineUnavailableException e) {
@@ -81,33 +83,43 @@ public final class AudioPlayer implements AutoCloseable {
             position = 0;
         }
         playing = true;
-        thread = new Thread(() -> stream(line), "jwhisper-playback");
+        int owner = generation;
+        thread = new Thread(() -> stream(line, owner), "jwhisper-playback");
         thread.setDaemon(true);
         thread.start();
     }
 
-    private void stream(SourceDataLine line) {
+    private void stream(SourceDataLine line, int owner) {
         try (line; RandomAccessFile file = new RandomAccessFile(pcm.toFile(), "r")) {
             line.start();
             file.seek(position);
-            byte[] buffer = new byte[BYTES_PER_SECOND / 20];
+            byte[] buffer = new byte[BYTES_PER_SECOND / 20 & ~1];
             int read;
-            while (playing && (read = file.read(buffer)) > 0) {
-                line.write(buffer, 0, read - read % 2);
-                position += read - read % 2;
+            while (playing && generation == owner && (read = file.read(buffer)) > 0) {
+                int whole = read & ~1;
+                if (whole < read) {
+                    file.seek(file.getFilePointer() - (read - whole));
+                }
+                line.write(buffer, 0, whole);
+                if (generation == owner) {
+                    position += whole;
+                }
             }
-            if (playing) {
+            if (playing && generation == owner) {
                 line.drain();
             }
         } catch (IOException e) {
             System.getLogger(AudioPlayer.class.getName()).log(System.Logger.Level.WARNING, "Playback failed", e);
         } finally {
-            playing = false;
+            if (generation == owner) {
+                playing = false;
+            }
         }
     }
 
     public synchronized void pause() {
         playing = false;
+        generation++;
         if (thread != null) {
             try {
                 thread.join(1_000);

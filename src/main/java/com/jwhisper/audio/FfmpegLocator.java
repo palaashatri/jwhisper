@@ -3,6 +3,7 @@ package com.jwhisper.audio;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,13 +46,43 @@ public final class FfmpegLocator {
         List<Path> directories = new ArrayList<>();
         String path = environment.getOrDefault("PATH", environment.getOrDefault("Path", ""));
         for (String entry : path.split(Pattern.quote(File.pathSeparator))) {
-            if (!entry.isBlank()) {
-                directories.add(Path.of(entry));
+            String trimmed = entry.strip();
+            if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+                trimmed = trimmed.substring(1, trimmed.length() - 1);
+            }
+            if (trimmed.isBlank()) {
+                continue;
+            }
+            try {
+                directories.add(Path.of(trimmed));
+            } catch (InvalidPathException ignored) {
+                // A malformed PATH entry must not hide a valid ffmpeg further along.
             }
         }
         directories.addAll(wellKnown);
         String executable = windows() ? "ffmpeg.exe" : "ffmpeg";
         return directories.stream().map(dir -> dir.resolve(executable)).filter(FfmpegLocator::isUsable).findFirst();
+    }
+
+    /** True when the program starts and answers {@code -version} within a few seconds. */
+    public static boolean responds(Path executable) {
+        Process process = null;
+        try {
+            process = new ProcessBuilder(executable.toString(), "-version")
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            return process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
     }
 
     /** The command to launch: the located file, or the bare name so the OS error is still meaningful. */

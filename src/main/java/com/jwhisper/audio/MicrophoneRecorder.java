@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Records the default microphone to a 16 kHz mono WAV file. */
 public final class MicrophoneRecorder {
@@ -20,7 +21,7 @@ public final class MicrophoneRecorder {
     private TargetDataLine line;
     private Thread writer;
     private Path file;
-    private volatile IOException failure;
+    private AtomicReference<IOException> failure = new AtomicReference<>();
 
     public MicrophoneRecorder(Path directory) {
         this.directory = directory;
@@ -46,13 +47,15 @@ public final class MicrophoneRecorder {
         }
         opened.start();
         line = opened;
-        failure = null;
+        // Each recording owns its error slot, so a late failure cannot leak into the next one.
+        AtomicReference<IOException> error = new AtomicReference<>();
+        failure = error;
         Path target = file;
         writer = new Thread(() -> {
             try {
                 AudioSystem.write(new AudioInputStream(opened), AudioFileFormat.Type.WAVE, target.toFile());
             } catch (IOException e) {
-                failure = e;
+                error.set(e);
             }
         }, "jwhisper-recorder");
         writer.start();
@@ -66,10 +69,17 @@ public final class MicrophoneRecorder {
         line.stop();
         line.close();
         line = null;
-        writer.join(5_000);
-        if (failure != null) {
-            throw failure;
+        Thread finishing = writer;
+        Path recorded = file;
+        AtomicReference<IOException> error = failure;
+        writer = null;
+        finishing.join(5_000);
+        if (finishing.isAlive()) {
+            throw new IOException("The recording did not finish writing, so it was not transcribed.");
         }
-        return file;
+        if (error.get() != null) {
+            throw error.get();
+        }
+        return recorded;
     }
 }

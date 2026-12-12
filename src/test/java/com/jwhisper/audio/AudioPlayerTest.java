@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class AudioPlayerTest {
@@ -19,7 +20,11 @@ final class AudioPlayerTest {
         Path wav = tempDir.resolve("tone.wav");
         Process ffmpeg = new ProcessBuilder(new FfmpegLocator().command(), "-v", "error", "-f", "lavfi",
                 "-i", "sine=duration=2", wav.toString()).inheritIO().start();
-        assumeTrue(ffmpeg.waitFor(30, TimeUnit.SECONDS) && ffmpeg.exitValue() == 0);
+        if (!ffmpeg.waitFor(30, TimeUnit.SECONDS)) {
+            ffmpeg.destroyForcibly();
+            fail("ffmpeg did not finish generating the test tone");
+        }
+        assertEquals(0, ffmpeg.exitValue(), "ffmpeg could not generate the test tone");
 
         try (AudioPlayer player = AudioPlayer.open(wav)) {
             assertEquals(2.0, player.durationSeconds(), 0.05);

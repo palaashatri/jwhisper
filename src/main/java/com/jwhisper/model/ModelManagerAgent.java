@@ -149,7 +149,7 @@ public final class ModelManagerAgent {
     ) throws IOException, InterruptedException {
         BooleanSupplier cancelCheck = canceled == null ? () -> false : canceled;
         Files.createDirectories(modelsDirectory);
-        long bytesNeeded = descriptor.estimatedBytes() + DOWNLOAD_SAFETY_BYTES;
+        long bytesNeeded = remainingBytes(descriptor) + DOWNLOAD_SAFETY_BYTES;
         if (!dependencyAgent.hasDiskSpace(bytesNeeded)) {
             throw new IOException("Not enough disk space for this model.");
         }
@@ -273,6 +273,37 @@ public final class ModelManagerAgent {
     }
 
     /** Complete means every recorded property matches; a file with no recorded property is never trusted. */
+    /**
+     * Bytes still to fetch: files already in place (by size) and partial downloads count as done, so
+     * upgrading an installed model only needs room for what is missing.
+     */
+    private long remainingBytes(ModelDescriptor descriptor) {
+        Path root = modelRoot(descriptor);
+        long known = 0;
+        long remaining = 0;
+        for (ModelFile file : descriptor.files()) {
+            if (file.expectedBytes() <= 0) {
+                return descriptor.estimatedBytes();
+            }
+            known += file.expectedBytes();
+            Path target = root.resolve(file.relativePath());
+            long have;
+            try {
+                if (Files.isRegularFile(target)) {
+                    have = Files.size(target);
+                } else {
+                    Path temp = target.resolveSibling(target.getFileName() + ".download");
+                    have = Files.isRegularFile(temp) ? Files.size(temp) : 0L;
+                }
+            } catch (IOException e) {
+                have = 0L;
+            }
+            remaining += Math.max(0L, file.expectedBytes() - have);
+        }
+        // The catalog's estimate can exceed the listed files (fresh install of a model with unlisted extras).
+        return remaining == known ? Math.max(descriptor.estimatedBytes(), known) : remaining;
+    }
+
     private static boolean isComplete(Path path, ModelFile file) throws IOException {
         if (file.expectedBytes() > 0 && Files.size(path) != file.expectedBytes()) {
             return false;

@@ -73,8 +73,18 @@ public final class FfmpegAudioDecoder {
         } finally {
             if (process != null && process.isAlive()) {
                 process.destroyForcibly();
+                try {
+                    // On Windows the log stays locked until the process is really gone.
+                    process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            Files.deleteIfExists(errors);
+            try {
+                Files.deleteIfExists(errors);
+            } catch (IOException e) {
+                errors.toFile().deleteOnExit();
+            }
         }
     }
 }

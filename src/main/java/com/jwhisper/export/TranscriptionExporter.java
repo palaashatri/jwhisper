@@ -106,7 +106,7 @@ public final class TranscriptionExporter {
             for (TranscriptionSegment segment : entry.result().segments()) {
                 if (segment.text().isBlank()) continue;
                 maxEnd = Math.max(maxEnd, segment.endSeconds());
-                for (SubtitleLayout.Cue c : SubtitleLayout.cues(segment)) {
+                for (SubtitleLayout.Cue c : SubtitleLayout.cues(segment, entry.fileName().length() + 3)) {
                     out.append(cue++).append('\n')
                             .append(timestamp(cumulativeOffset + Math.max(0.0, c.startSeconds()), false))
                             .append(" --> ")

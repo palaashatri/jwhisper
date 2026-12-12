@@ -39,6 +39,16 @@ final class FfmpegLocatorTest {
         assertEquals("ffmpeg", locator.command());
     }
 
+    @Test
+    void aMalformedPathEntryDoesNotHideAValidOne() throws Exception {
+        assumeFalse(System.getProperty("os.name").startsWith("Windows"), "uses POSIX executable bits");
+        Path good = fake("good/ffmpeg");
+        String path = "\u0000bad" + java.io.File.pathSeparator + "\"" + good.getParent() + "\"";
+        FfmpegLocator locator = new FfmpegLocator(Map.of("PATH", path), tempDir, "Linux", List.of());
+
+        assertEquals(good, locator.find().orElseThrow(), "quotes are stripped and the bad entry is skipped");
+    }
+
     private Path fake(String relative) throws Exception {
         Path file = tempDir.resolve(relative);
         Files.createDirectories(file.getParent());
