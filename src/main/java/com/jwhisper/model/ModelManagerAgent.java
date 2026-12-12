@@ -289,11 +289,15 @@ public final class ModelManagerAgent {
             Path target = root.resolve(file.relativePath());
             long have;
             try {
-                if (Files.isRegularFile(target)) {
-                    have = Files.size(target);
+                Path temp = target.resolveSibling(target.getFileName() + ".download");
+                if (Files.isRegularFile(target) && isComplete(target, file)) {
+                    have = file.expectedBytes(); // the same decision downloadFile will make
+                } else if (Files.isRegularFile(temp) && Files.size(temp) < file.expectedBytes()) {
+                    have = Files.size(temp); // resumable; a rejected target needs a full replacement beside it
+                } else if (Files.isRegularFile(temp) && isComplete(temp, file)) {
+                    have = file.expectedBytes();
                 } else {
-                    Path temp = target.resolveSibling(target.getFileName() + ".download");
-                    have = Files.isRegularFile(temp) ? Files.size(temp) : 0L;
+                    have = 0L;
                 }
             } catch (IOException e) {
                 have = 0L;

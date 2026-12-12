@@ -17,8 +17,8 @@ final class SubtitleLayout {
     private SubtitleLayout() {
     }
 
-    /** Shortest cue the layout will create; shorter segments stay in one cue. */
-    private static final double MIN_CUE_SECONDS = 0.05;
+    /** Shortest cue; segments too short to share it get consecutive slots of this length. */
+    private static final double MIN_CUE_SECONDS = 0.002;
     private static final int MIN_SPLIT_WIDTH = 8;
 
     static List<Cue> cues(TranscriptionSegment segment) {
@@ -50,7 +50,6 @@ final class SubtitleLayout {
         }
         int count = Math.max((lines.size() + LINES_PER_CUE - 1) / LINES_PER_CUE, wanted);
         count = Math.min(count, lines.size());
-        count = Math.max(1, Math.min(count, (int) ((end - start) / MIN_CUE_SECONDS)));
         int totalChars = lines.stream().mapToInt(String::length).sum();
         List<Cue> cues = new ArrayList<>(count);
         int line = 0;
@@ -61,6 +60,11 @@ final class SubtitleLayout {
             int chars = group.stream().mapToInt(String::length).sum();
             double from = start + (end - start) * charsBefore / totalChars;
             double to = i == count - 1 ? end : start + (end - start) * (charsBefore + chars) / totalChars;
+            if (end - start < count * MIN_CUE_SECONDS) {
+                // Too short to share: keep the two-line grouping and give each cue its own positive slot.
+                from = start + i * MIN_CUE_SECONDS;
+                to = from + MIN_CUE_SECONDS;
+            }
             cues.add(new Cue(from, to, String.join("\n", group)));
             line += take;
             charsBefore += chars;

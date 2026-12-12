@@ -45,10 +45,16 @@ final class SubtitleLayoutTest {
     }
 
     @Test
-    void zeroDurationSegmentsStayInOneCue() {
-        List<SubtitleLayout.Cue> cues = SubtitleLayout.cues(segment("字".repeat(100), 0, 0));
+    void veryShortSegmentsKeepTwoLineCuesWithPositiveDurations() {
+        for (double end : new double[] {0, 0.08}) {
+            List<SubtitleLayout.Cue> cues = SubtitleLayout.cues(segment("字".repeat(100), 0, end));
 
-        assertEquals(1, cues.size());
+            assertEquals(2, cues.size());
+            for (SubtitleLayout.Cue cue : cues) {
+                assertTrue(cue.text().lines().count() <= 2, cue.text());
+                assertTrue(Math.round(cue.endSeconds() * 1000) > Math.round(cue.startSeconds() * 1000), cue.toString());
+            }
+        }
     }
 
     @Test

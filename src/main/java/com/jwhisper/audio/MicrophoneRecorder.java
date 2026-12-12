@@ -27,11 +27,11 @@ public final class MicrophoneRecorder {
         this.directory = directory;
     }
 
-    public boolean isRecording() {
+    public synchronized boolean isRecording() {
         return line != null;
     }
 
-    public void start() throws LineUnavailableException, IOException {
+    public synchronized void start() throws LineUnavailableException, IOException {
         if (isRecording()) {
             return;
         }
@@ -63,16 +63,24 @@ public final class MicrophoneRecorder {
 
     /** Stops and returns the recorded file. */
     public Path stop() throws IOException, InterruptedException {
-        if (!isRecording()) {
-            throw new IOException("Not recording.");
+        TargetDataLine closing;
+        Thread finishing;
+        Path recorded;
+        AtomicReference<IOException> error;
+        synchronized (this) {
+            // Claim the whole recording at once, so a second caller finds nothing left to stop.
+            if (line == null) {
+                throw new IOException("Not recording.");
+            }
+            closing = line;
+            finishing = writer;
+            recorded = file;
+            error = failure;
+            line = null;
+            writer = null;
         }
-        line.stop();
-        line.close();
-        line = null;
-        Thread finishing = writer;
-        Path recorded = file;
-        AtomicReference<IOException> error = failure;
-        writer = null;
+        closing.stop();
+        closing.close();
         finishing.join(5_000);
         if (finishing.isAlive()) {
             throw new IOException("The recording did not finish writing, so it was not transcribed.");

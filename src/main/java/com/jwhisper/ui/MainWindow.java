@@ -194,6 +194,7 @@ public final class MainWindow extends JFrame {
     private boolean transcribing;
     private boolean scanning;
     private boolean disposed;
+    private boolean finishingRecording;
     /** A save chooser is open; scan results wait so the batch being saved cannot change under it. */
     private boolean saveDialogOpen;
     private Runnable deferredScan;
@@ -1304,7 +1305,7 @@ public final class MainWindow extends JFrame {
     }
 
     private void handleDroppedPaths(List<Path> paths) {
-        if (transcribing || scanning || recorder.isRecording()) {
+        if (transcribing || scanning || finishingRecording || recorder.isRecording()) {
             return;
         }
         scanning = true;
@@ -1371,6 +1372,7 @@ public final class MainWindow extends JFrame {
             return;
         }
         recordButton.setEnabled(false);
+        finishingRecording = true; // no other media may start until this recording has been submitted
         setStatus("Finishing the recording...", StatusTone.ACCENT);
         // Closing the WAV can take a moment; do it off the event thread and only hand over a finished file.
         new SwingWorker<Path, Void>() {
@@ -1381,6 +1383,10 @@ public final class MainWindow extends JFrame {
 
             @Override
             protected void done() {
+                finishingRecording = false;
+                if (disposed) {
+                    return;
+                }
                 recordButton.setText("Record");
                 recordButton.setEnabled(true);
                 dropZone.setEnabled(true);
