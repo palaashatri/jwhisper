@@ -34,12 +34,11 @@ final class ReviewPanel extends JPanel {
     private final JLabel timeLabel = new JLabel(" ");
     private final Timer ticker = new Timer(100, event -> tick());
     private final Consumer<String> report;
-    private UiTheme theme;
     private AudioPlayer player;
     private Path source;
     private int request;
 
-    ReviewPanel(UiTheme theme, Consumer<String> report) {
+    ReviewPanel(Consumer<String> report) {
         super(new BorderLayout(0, 8));
         this.report = report;
         setOpaque(false);
@@ -66,17 +65,6 @@ final class ReviewPanel extends JPanel {
         add(scroll, BorderLayout.CENTER);
         add(bar, BorderLayout.SOUTH);
         playButton.addActionListener(event -> toggle());
-        setTheme(theme);
-    }
-
-    void setTheme(UiTheme theme) {
-        this.theme = theme;
-        ThemedControls.styleScrollPane(scroll, theme);
-        list.setBackground(theme.field());
-        list.setForeground(theme.text());
-        timeLabel.setForeground(theme.muted());
-        theme.styleButton(playButton, UiTheme.ButtonRole.NORMAL);
-        repaint();
     }
 
     /** Shows the segments and prepares the audio in the background. */
@@ -212,8 +200,6 @@ final class ReviewPanel extends JPanel {
             if (value instanceof TranscriptionSegment segment) {
                 setText(clock(segment.startSeconds()) + "   " + segment.text());
             }
-            setBackground(selected ? theme.accent() : theme.field());
-            setForeground(selected ? theme.accentText() : theme.text());
             setBorder(BorderFactory.createEmptyBorder(5, 10, 5, 10));
             return this;
         }

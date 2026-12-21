@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JMenu;
@@ -49,7 +50,7 @@ final class MainWindowInteractionTest {
                 JMenu view = window.getJMenuBar().getMenu(2);
                 ((JMenuItem) view.getMenuComponent(1)).doClick();
 
-                ThemedControls.TogglePillButton timestamps = findAll(window, ThemedControls.TogglePillButton.class).get(0);
+                JCheckBox timestamps = findAll(window, JCheckBox.class).get(0);
                 assertTrue(timestamps.isSelected(), "SRT requires timestamps");
                 assertFalse(timestamps.isEnabled(), "Timestamps are locked for subtitle formats");
                 assertTrue(buttonLabels(window).stream().anyMatch(label -> label.startsWith("Save .srt")),
@@ -89,8 +90,9 @@ final class MainWindowInteractionTest {
                 assertTrue(String.valueOf(languageCombo.getSelectedItem()).contains("English"),
                         "English-only models must force English: " + languageCombo.getSelectedItem());
 
-                ThemedControls.SegmentedPillGroup<?> taskGroup = findAll(
-                        window, ThemedControls.SegmentedPillGroup.class).get(0);
+                JComboBox<?> taskGroup = findAll(window, JComboBox.class).stream()
+                        .filter(combo -> combo.getItemAt(0) instanceof com.jwhisper.transcribe.TranscriptionTask)
+                        .findFirst().orElseThrow();
                 assertFalse(taskGroup.isEnabled(), "English-only models must disable translation");
             } finally {
                 window.dispose();
@@ -115,27 +117,11 @@ final class MainWindowInteractionTest {
                     assertNotNull(((JMenuItem) view.getMenuComponent(i)).getAccelerator(),
                             "Format shortcuts must be bound");
                 }
-                assertNotNull(((JMenuItem) view.getMenuComponent(5)).getAccelerator(),
-                        "Theme toggle shortcut must be bound");
-
                 assertNotNull(window.getRootPane()
                                 .getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
                                 .get(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)),
                         "Escape must cancel active work");
 
-                DropZonePanel dropZone = findAll(window, DropZonePanel.class).get(0);
-                for (int key : new int[]{KeyEvent.VK_ENTER, KeyEvent.VK_SPACE}) {
-                    assertNotNull(dropZone.getInputMap(JComponent.WHEN_FOCUSED)
-                                    .get(KeyStroke.getKeyStroke(key, 0)),
-                            "Drop zone must be activatable from the keyboard");
-                }
-
-                ThemedControls.TogglePillButton timestamps = findAll(window, ThemedControls.TogglePillButton.class).get(0);
-                for (int key : new int[]{KeyEvent.VK_ENTER, KeyEvent.VK_SPACE}) {
-                    assertNotNull(timestamps.getInputMap(JComponent.WHEN_FOCUSED)
-                                    .get(KeyStroke.getKeyStroke(key, 0)),
-                            "Toggle pills must be activatable from the keyboard");
-                }
             } finally {
                 window.dispose();
             }

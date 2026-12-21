@@ -60,26 +60,6 @@ final class AppBrandingAndUiTest {
     }
 
     @Test
-    void brandThemesAlignWithLogoPaletteAndPassWcagAaContrastIncludingPlaceholders() {
-        UiTheme dark = UiTheme.darkTheme();
-        assertTrue(dark.dark());
-        // Exact brand tokens from assets/brand/palette.json (#A16CF6 accent, #F4F7FC foreground)
-        assertEquals(new Color(0xA1, 0x6C, 0xF6), dark.accent());
-        assertEquals(new Color(0xF4, 0xF7, 0xFC), dark.text());
-        assertTrue(contrastRatio(dark.text(), dark.surface()) > 10.0);
-        assertTrue(contrastRatio(dark.muted(), dark.surface()) >= 4.5, "Dark muted text must pass WCAG AA");
-        assertTrue(contrastRatio(dark.subtle(), dark.field()) >= 4.5, "Dark placeholder text must pass WCAG AA");
-
-        UiTheme light = UiTheme.lightTheme();
-        assertFalse(light.dark());
-        assertTrue(light.accent().getBlue() > light.accent().getRed());
-        assertTrue(light.accent().getRed() > light.accent().getGreen());
-        assertTrue(contrastRatio(light.text(), light.surface()) > 10.0);
-        assertTrue(contrastRatio(light.muted(), light.surface()) >= 4.5, "Light muted text must pass WCAG AA");
-        assertTrue(contrastRatio(light.subtle(), light.field()) >= 4.5, "Light placeholder text must pass WCAG AA");
-    }
-
-    @Test
     void attachesBrandIconsMenuBarAndNonCollapsingMinimumBoundsToWindows() throws Exception {
         if (GraphicsEnvironment.isHeadless()) {
             return;
@@ -97,17 +77,9 @@ final class AppBrandingAndUiTest {
                 assertTrue(window.getMinimumSize().width >= 920, "MainWindow minimum width must accommodate all options without clipping");
                 JMenuBar menuBar = window.getJMenuBar();
                 assertNotNull(menuBar, "MainWindow must expose a keyboard-accessible JMenuBar");
-                assertEquals(3, menuBar.getMenuCount());
+                assertEquals(4, menuBar.getMenuCount());
 
-                window.applyTheme(UiTheme.lightTheme());
-                assertEquals(UiTheme.lightTheme().background(), window.getContentPane().getBackground());
-                assertEquals(UiTheme.lightTheme().surface(), menuBar.getBackground());
-
-                window.applyTheme(UiTheme.darkTheme());
-                assertEquals(UiTheme.darkTheme().background(), window.getContentPane().getBackground());
-                assertEquals(UiTheme.darkTheme().surface(), menuBar.getBackground());
-
-                ModelManagerDialog dialog = new ModelManagerDialog(window, manager, downloads, UiTheme.darkTheme(), () -> {});
+                ModelManagerDialog dialog = new ModelManagerDialog(window, manager, downloads, () -> {});
                 try {
                     assertEquals(8, dialog.getIconImages().size(), "ModelManagerDialog must also carry brand window icons");
                 } finally {
@@ -115,10 +87,10 @@ final class AppBrandingAndUiTest {
                 }
 
                 PlaceholderTextArea area = new PlaceholderTextArea("Placeholder");
-                var undo = ThemedControls.installUndoSupport(area);
+                var undo = UndoSupport.install(area);
                 area.setText("First view");
                 assertTrue(undo.canUndo());
-                ThemedControls.clearUndoHistory(area);
+                UndoSupport.clear(area);
                 assertFalse(undo.canUndo(), "Programmatic text updates must discard stale undo history");
             } finally {
                 window.dispose();

@@ -22,11 +22,11 @@ import com.jwhisper.transcribe.TranscriptionTask;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
-import javax.swing.BoxLayout;
+import javax.swing.ButtonGroup;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
-import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFileChooser;
@@ -38,10 +38,17 @@ import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JScrollPane;
+import javax.swing.JTextField;
+import javax.swing.JToolBar;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.UIManager;
+import javax.swing.border.Border;
+import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -50,14 +57,8 @@ import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Font;
-import java.awt.GradientPaint;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
-import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
@@ -98,7 +99,6 @@ public final class MainWindow extends JFrame {
     private final AudioInputAgent audioInputAgent;
     private final TranscriptionAgent transcriptionAgent;
     private final DependencyReport dependencyReport;
-    private UiTheme theme = UiTheme.current();
     private final Set<String> preloadStarted = new HashSet<>();
     private final ModelDownloadListener downloadListener = state -> SwingUtilities.invokeLater(() -> {
         refreshModels();
@@ -106,87 +106,65 @@ public final class MainWindow extends JFrame {
     });
 
     // Menu bar & items
-    private JMenuBar appMenuBar;
     private JMenuItem menuOpenItem;
     private JMenuItem menuModelsItem;
     private JMenuItem menuSaveItem;
     private JMenuItem menuSaveBatchItem;
     private JMenuItem menuCopyItem;
     private JMenuItem menuClearItem;
-    private JMenuItem menuThemeItem;
     private final List<JMenuItem> menuFormatItems = new ArrayList<>();
 
-    // Header
-    private final JLabel brandTitleLabel = new JLabel("JWhisper");
-    private final JLabel brandSubtitleLabel = new JLabel("Neural speech transcription");
-    private final AccentUnderlineBar brandUnderline = new AccentUnderlineBar();
-    private final ThemedControls.BadgePill runtimeBadge;
-    private final JButton themeToggleButton = new JButton();
-
-    // Model & Transcription Options Card
-    private ThemedControls.CardPanel configCard;
-    private final JLabel modelLabel = new JLabel("Model");
+    // Toolbar
+    private final JButton openButton = new JButton("Open");
+    private final JButton recordButton = new JButton("Record");
+    private final JButton cancelButton = new JButton("Cancel");
     private final JComboBox<ModelComboItem> modelCombo = new JComboBox<>();
-    private final JButton manageModelsButton = new JButton("Manage models...");
+    private final JButton copyButton = new JButton("Copy");
+    private final JButton saveButton = new JButton("Save .txt...");
+    private final JButton saveAllButton = new JButton("Save each .txt...");
+    private final JButton clearButton = new JButton("Clear");
 
+    // Options
     private final JLabel taskLabel = new JLabel("Task");
-    private ThemedControls.SegmentedPillGroup<TranscriptionTask> taskGroup;
+    private final JComboBox<TranscriptionTask> taskCombo = new JComboBox<>(TranscriptionTask.values());
     private final JLabel languageLabel = new JLabel("Language");
     private final JComboBox<LanguageOption> languageCombo = new JComboBox<>();
     private final DefaultComboBoxModel<LanguageOption> languageComboModel = new DefaultComboBoxModel<>();
-    private final JLabel beamLabel = new JLabel("Decoding");
     private final JComboBox<BeamOption> beamCombo = new JComboBox<>(new BeamOption[]{
             new BeamOption(1, "Greedy (1×)"),
             new BeamOption(2, "Beam 2"),
             new BeamOption(3, "Beam 3"),
             new BeamOption(5, "Beam 5")
     });
-    private ThemedControls.TogglePillButton timestampsPill;
-    private ThemedControls.TogglePillButton skipSilencePill;
+    private final JCheckBox timestampsCheck = new JCheckBox("Timestamps", true);
+    private final JCheckBox skipSilenceCheck = new JCheckBox("Skip silence");
     private final JLabel englishOnlyLabel =
             new JLabel("English only. Choose a multilingual model for other languages or translation.");
+    private final JTextField promptField = new JTextField();
+    private final JComboBox<OutputFormat> formatCombo = new JComboBox<>(OutputFormat.values());
+    private final JPanel batchSelectorWrap = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    private final JComboBox<BatchViewItem> batchViewCombo = new JComboBox<>();
+    private final JButton reviewButton = new JButton("Review audio");
 
-    // Review (segments + playback) and microphone
+    // Transcript, review (segments + playback) and microphone
     private static final String EDITOR_CARD = "editor";
     private static final String REVIEW_CARD = "review";
     private final CardLayout transcriptViews = new CardLayout();
     private final JPanel transcriptStack = new JPanel(transcriptViews);
-    private final JButton reviewButton = new JButton("Review audio");
     private ReviewPanel reviewPanel;
     private boolean reviewing;
-    private final JButton recordButton = new JButton("Record");
     private final MicrophoneRecorder recorder = new MicrophoneRecorder(
             Path.of(System.getProperty("user.home"), ".jwhisper", "recordings"));
-
-    private final JLabel promptLabel = new JLabel("Prompt");
-    private ThemedControls.PlaceholderTextField promptField;
-
-    // Drop zone
-    private final DropZonePanel dropZone;
-
-    // Transcript & Export Preview Card
-    private ThemedControls.CardPanel transcriptCard;
-    private final JLabel transcriptHeaderLabel = new JLabel("Transcript");
-    private final JPanel batchSelectorWrap = new JPanel();
-    private final JComboBox<BatchViewItem> batchViewCombo = new JComboBox<>();
-    private ThemedControls.SegmentedPillGroup<OutputFormat> formatGroup;
     private JScrollPane transcriptScroll;
     private final PlaceholderTextArea transcriptArea = new PlaceholderTextArea(
-            "Drop an audio or video file above to transcribe locally. Switch between TXT, SRT, VTT, and JSON anytime."
+            "Drop an audio or video file here, or press Open. Switch between TXT, SRT, VTT, and JSON anytime."
     );
 
-    // Progress & Footer actions
-    private JPanel rootPanel;
-    private ThemedControls.StatusDot statusDot;
+    // Status bar
     private final JLabel statusLabel = new JLabel("Ready.");
+    private final JLabel runtimeLabel;
+    private final JProgressBar progressBar = new JProgressBar(0, 100);
     private StatusTone currentStatusTone = StatusTone.SUCCESS;
-    private ThemedControls.AmethystProgressBar progressBar;
-    private final JButton cancelButton = new JButton("Cancel");
-    private final JButton copyButton = new JButton("Copy");
-    private final JButton clearButton = new JButton("Clear");
-    private final JPanel batchSaveWrap = new JPanel();
-    private final JButton saveAllButton = new JButton("Save all .txt...");
-    private final JButton saveButton = new JButton("Save .txt...");
 
     // Active batch & result state (EDT-confined)
     private final BatchSession batch = new BatchSession();
@@ -219,12 +197,7 @@ public final class MainWindow extends JFrame {
         this.audioInputAgent = audioInputAgent;
         this.transcriptionAgent = transcriptionAgent;
         this.dependencyReport = dependencyReport;
-        this.runtimeBadge = new ThemedControls.BadgePill(
-                StatusText.runtimeBadge(transcriptionAgent.activeProviderDisplayName()),
-                theme,
-                true
-        );
-        this.dropZone = new DropZonePanel(this::chooseMediaFiles, this::handleDroppedPaths);
+        this.runtimeLabel = new JLabel(StatusText.runtimeBadge(transcriptionAgent.activeProviderDisplayName()));
 
         AppIcons.applyToWindow(this);
         populateLanguageOptions();
@@ -234,9 +207,6 @@ public final class MainWindow extends JFrame {
         setJMenuBar(buildMenuBar());
 
         modelCombo.setRenderer(new ModelComboRenderer());
-        languageCombo.setRenderer(new SimpleComboRenderer());
-        beamCombo.setRenderer(new SimpleComboRenderer());
-        batchViewCombo.setRenderer(new SimpleComboRenderer());
 
         modelCombo.addActionListener(event -> handleModelSelection());
         languageCombo.addActionListener(event -> handleLanguageSelection());
@@ -250,13 +220,11 @@ public final class MainWindow extends JFrame {
         installRootKeyBindings();
 
         downloadService.addListener(downloadListener);
-        applyTheme(theme);
         refreshModels();
         wireActions();
         setWorking(false);
-        pack();
-        setMinimumSize(new Dimension(920, 660));
-        setSize(new Dimension(980, 710));
+        setMinimumSize(new Dimension(920, 520));
+        setSize(new Dimension(980, 700));
         setLocationRelativeTo(null);
     }
 
@@ -335,7 +303,6 @@ public final class MainWindow extends JFrame {
                 this,
                 modelManagerAgent,
                 downloadService,
-                theme,
                 this::refreshModels,
                 transcriptionAgent::unloadModelSync
         );
@@ -344,181 +311,103 @@ public final class MainWindow extends JFrame {
         updateDownloadProgress();
     }
 
-    public void applyTheme(UiTheme newTheme) {
-        this.theme = newTheme;
-        this.theme.applyGlobalDefaults();
-
-        if (rootPanel != null) {
-            rootPanel.setBackground(theme.background());
-        }
-        styleMenuBar();
-
-        brandTitleLabel.setForeground(theme.text());
-        brandSubtitleLabel.setForeground(theme.muted());
-        brandUnderline.repaint();
-        runtimeBadge.setTheme(theme);
-
-        themeToggleButton.setText(theme.dark() ? "☀ Light" : "☾ Dark");
-        themeToggleButton.setToolTipText(theme.dark()
-                ? "Switch to Pearl Light theme (Cmd/Ctrl+Shift+T)"
-                : "Switch to Obsidian Dark theme (Cmd/Ctrl+Shift+T)");
-        theme.styleButton(themeToggleButton, UiTheme.ButtonRole.SUBTLE);
-        if (menuThemeItem != null) {
-            menuThemeItem.setText(theme.dark() ? "Switch to Pearl Light Theme" : "Switch to Obsidian Dark Theme");
-        }
-
-        configCard.setTheme(theme);
-        for (JLabel label : List.of(modelLabel, taskLabel, languageLabel, beamLabel, promptLabel)) {
-            label.setForeground(theme.muted());
-        }
-
-        ThemedControls.styleComboBox(modelCombo, theme);
-        ThemedControls.styleComboBox(languageCombo, theme);
-        ThemedControls.styleComboBox(beamCombo, theme);
-        ThemedControls.styleComboBox(batchViewCombo, theme);
-
-        theme.styleButton(manageModelsButton, UiTheme.ButtonRole.NORMAL);
-        taskGroup.setTheme(theme);
-        timestampsPill.setTheme(theme);
-        skipSilencePill.setTheme(theme);
-        englishOnlyLabel.setForeground(theme.muted());
-        reviewPanel.setTheme(theme);
-        theme.styleButton(reviewButton, UiTheme.ButtonRole.SUBTLE);
-        theme.styleButton(recordButton, UiTheme.ButtonRole.NORMAL);
-        promptField.setTheme(theme);
-
-        dropZone.setTheme(theme);
-
-        transcriptCard.setTheme(theme);
-        transcriptHeaderLabel.setForeground(theme.text());
-        formatGroup.setTheme(theme);
-
-        ThemedControls.styleScrollPane(transcriptScroll, theme);
-        transcriptArea.setTheme(theme);
-        transcriptArea.setForeground(theme.text());
-        transcriptArea.setBackground(theme.field());
-        transcriptArea.setCaretColor(theme.text());
-        transcriptArea.setSelectionColor(theme.accent());
-        transcriptArea.setSelectedTextColor(theme.accentText());
-
-        statusLabel.setForeground(theme.muted());
-        progressBar.setTheme(theme);
-        statusDot.setColor(colorForTone(currentStatusTone));
-
-        theme.styleButton(cancelButton, UiTheme.ButtonRole.DANGER);
-        theme.styleButton(copyButton, UiTheme.ButtonRole.NORMAL);
-        theme.styleButton(clearButton, UiTheme.ButtonRole.NORMAL);
-        theme.styleButton(saveAllButton, UiTheme.ButtonRole.NORMAL);
-        theme.styleButton(saveButton, UiTheme.ButtonRole.PRIMARY);
-
-        repaint();
-    }
-
     private JMenuBar buildMenuBar() {
         int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
-        appMenuBar = new JMenuBar();
+        JMenuBar bar = new JMenuBar();
 
-        JMenu fileMenu = new JMenu("File");
-        fileMenu.setMnemonic(KeyEvent.VK_F);
-
-        menuOpenItem = new JMenuItem("Open Audio / Video...");
-        menuOpenItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_O, shortcut));
-        menuOpenItem.addActionListener(e -> {
+        JMenu fileMenu = menu("File", KeyEvent.VK_F);
+        menuOpenItem = item("Open Audio / Video...", KeyStroke.getKeyStroke(KeyEvent.VK_O, shortcut), () -> {
             if (!transcribing) {
                 chooseMediaFiles();
             }
         });
-
-        menuModelsItem = new JMenuItem("Manage Whisper Models...");
-        menuModelsItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_COMMA, shortcut));
-        menuModelsItem.addActionListener(e -> openModelManagerDialog());
-
-        menuSaveItem = new JMenuItem("Save Transcript...");
-        menuSaveItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_S, shortcut));
-        menuSaveItem.addActionListener(e -> saveTranscript());
-
-        menuSaveBatchItem = new JMenuItem("Save All Batch Files...");
-        menuSaveBatchItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_S, shortcut | InputEvent.SHIFT_DOWN_MASK));
-        menuSaveBatchItem.addActionListener(e -> saveBatchToDirectory());
-
+        menuSaveItem = item("Save Transcript...", KeyStroke.getKeyStroke(KeyEvent.VK_S, shortcut), this::saveTranscript);
+        menuSaveBatchItem = item("Save All Batch Files...",
+                KeyStroke.getKeyStroke(KeyEvent.VK_S, shortcut | InputEvent.SHIFT_DOWN_MASK), this::saveBatchToDirectory);
         fileMenu.add(menuOpenItem);
-        fileMenu.add(menuModelsItem);
-        JMenuItem locateItem = new JMenuItem("Locate ffmpeg...");
-        locateItem.addActionListener(e -> locateFfmpeg());
-        fileMenu.add(locateItem);
         fileMenu.addSeparator();
         fileMenu.add(menuSaveItem);
         fileMenu.add(menuSaveBatchItem);
+        bar.add(fileMenu);
 
-        JMenu editMenu = new JMenu("Edit");
-        editMenu.setMnemonic(KeyEvent.VK_E);
-
-        menuCopyItem = new JMenuItem("Copy Full Transcript");
-        menuCopyItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_C, shortcut | InputEvent.SHIFT_DOWN_MASK));
-        menuCopyItem.addActionListener(e -> copyTranscript());
-
-        menuClearItem = new JMenuItem("Clear Transcript");
-        menuClearItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, shortcut));
-        menuClearItem.addActionListener(e -> clearTranscript());
-
+        JMenu editMenu = menu("Edit", KeyEvent.VK_E);
+        menuCopyItem = item("Copy Full Transcript",
+                KeyStroke.getKeyStroke(KeyEvent.VK_C, shortcut | InputEvent.SHIFT_DOWN_MASK), this::copyTranscript);
+        menuClearItem = item("Clear Transcript", KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, shortcut),
+                this::clearTranscript);
         editMenu.add(menuCopyItem);
         editMenu.add(menuClearItem);
+        bar.add(editMenu);
 
-        JMenu viewMenu = new JMenu("View");
-        viewMenu.setMnemonic(KeyEvent.VK_V);
-
+        JMenu viewMenu = menu("View", KeyEvent.VK_V);
         addFormatMenuItem(viewMenu, "Plain Text (TXT)", OutputFormat.TXT, KeyEvent.VK_1, shortcut);
         addFormatMenuItem(viewMenu, "SubRip Subtitles (SRT)", OutputFormat.SRT, KeyEvent.VK_2, shortcut);
         addFormatMenuItem(viewMenu, "WebVTT Subtitles (VTT)", OutputFormat.VTT, KeyEvent.VK_3, shortcut);
         addFormatMenuItem(viewMenu, "Structured JSON", OutputFormat.JSON, KeyEvent.VK_4, shortcut);
         viewMenu.addSeparator();
+        JMenu theme = new JMenu("Theme");
+        ButtonGroup themes = new ButtonGroup();
+        for (ThemeSupport.Mode mode : ThemeSupport.Mode.values()) {
+            String label = mode.name().charAt(0) + mode.name().substring(1).toLowerCase(Locale.ROOT);
+            JRadioButtonMenuItem choice = new JRadioButtonMenuItem(label, ThemeSupport.saved() == mode);
+            choice.addActionListener(e -> {
+                ThemeSupport.save(mode);
+                applyTheme(mode);
+            });
+            themes.add(choice);
+            theme.add(choice);
+        }
+        viewMenu.add(theme);
+        bar.add(viewMenu);
 
-        menuThemeItem = new JMenuItem("Toggle Theme");
-        menuThemeItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_T, shortcut | InputEvent.SHIFT_DOWN_MASK));
-        menuThemeItem.addActionListener(e -> toggleThemeAndPersist());
-        viewMenu.add(menuThemeItem);
+        JMenu modelsMenu = menu("Models", KeyEvent.VK_M);
+        menuModelsItem = item("Manage Whisper Models...",
+                KeyStroke.getKeyStroke(KeyEvent.VK_COMMA, shortcut), this::openModelManagerDialog);
+        modelsMenu.add(menuModelsItem);
+        modelsMenu.add(item("Locate ffmpeg...", null, this::locateFfmpeg));
+        bar.add(modelsMenu);
+        return bar;
+    }
 
-        appMenuBar.add(fileMenu);
-        appMenuBar.add(editMenu);
-        appMenuBar.add(viewMenu);
-        return appMenuBar;
+    private static JMenu menu(String title, int mnemonic) {
+        JMenu menu = new JMenu(title);
+        menu.setMnemonic(mnemonic);
+        return menu;
+    }
+
+    private static JMenuItem item(String text, KeyStroke accelerator, Runnable action) {
+        JMenuItem item = new JMenuItem(text);
+        item.setAccelerator(accelerator);
+        item.addActionListener(e -> action.run());
+        return item;
+    }
+
+    private static void applyTheme(ThemeSupport.Mode mode) {
+        if (mode != ThemeSupport.Mode.SYSTEM) {
+            ThemeSupport.apply(mode);
+            return;
+        }
+        // Asking the OS can take a moment, so it stays off the event thread.
+        Thread thread = new Thread(() -> {
+            boolean dark = ThemeSupport.isDark(mode);
+            SwingUtilities.invokeLater(() -> {
+                if (ThemeSupport.saved() == mode) {
+                    ThemeSupport.install(dark);
+                }
+            });
+        }, "ThemeDetection");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private void addFormatMenuItem(JMenu menu, String label, OutputFormat format, int keyCode, int mask) {
-        JMenuItem item = new JMenuItem(label);
-        item.setAccelerator(KeyStroke.getKeyStroke(keyCode, mask));
-        item.addActionListener(e -> {
-            if (!transcribing && formatGroup != null && formatGroup.isEnabled()) {
-                formatGroup.selectAndNotify(format);
+        JMenuItem item = item(label, KeyStroke.getKeyStroke(keyCode, mask), () -> {
+            if (!transcribing && formatCombo.isEnabled()) {
+                formatCombo.setSelectedItem(format);
             }
         });
         menuFormatItems.add(item);
         menu.add(item);
-    }
-
-    private void styleMenuBar() {
-        if (appMenuBar == null) {
-            return;
-        }
-        appMenuBar.setOpaque(true);
-        appMenuBar.setBackground(theme.surface());
-        appMenuBar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, theme.separator()));
-        for (int i = 0; i < appMenuBar.getMenuCount(); i++) {
-            JMenu menu = appMenuBar.getMenu(i);
-            if (menu == null) {
-                continue;
-            }
-            menu.setForeground(theme.text());
-            menu.getPopupMenu().setBackground(theme.surface());
-            menu.getPopupMenu().setBorder(BorderFactory.createLineBorder(theme.cardBorder()));
-            for (Component child : menu.getMenuComponents()) {
-                if (child instanceof JMenuItem item) {
-                    item.setOpaque(true);
-                    item.setBackground(theme.surface());
-                    item.setForeground(theme.text());
-                }
-            }
-        }
     }
 
     private void installRootKeyBindings() {
@@ -558,11 +447,11 @@ public final class MainWindow extends JFrame {
         if (programmaticTextUpdate || transcribing) {
             return;
         }
-        if (batch.isEmpty() || formatGroup == null) {
+        if (batch.isEmpty() || formatCombo == null) {
             hasUnsavedManualEdits = !transcriptArea.getText().isBlank();
             return;
         }
-        batch.edit(selectedView(), formatGroup.selectedValue(), transcriptArea.getText(), timestampsPill.isSelected());
+        batch.edit(selectedView(), selectedFormat(), transcriptArea.getText(), timestampsCheck.isSelected());
         recomputeUnsavedManualEdits();
     }
 
@@ -588,371 +477,161 @@ public final class MainWindow extends JFrame {
         } finally {
             programmaticTextUpdate = false;
         }
-        ThemedControls.clearUndoHistory(transcriptArea);
+        UndoSupport.clear(transcriptArea);
         updateActionButtons();
     }
 
     private JPanel buildContent() {
-        rootPanel = new JPanel(new BorderLayout());
-        rootPanel.setBackground(theme.background());
+        JPanel north = new JPanel(new BorderLayout());
+        north.add(buildToolBar(), BorderLayout.NORTH);
+        north.add(buildOptions(), BorderLayout.CENTER);
 
-        JPanel content = new JPanel();
-        content.setOpaque(false);
-        content.setBorder(BorderFactory.createEmptyBorder(16, 24, 18, 24));
-        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
-        rootPanel.add(content, BorderLayout.CENTER);
-
-        JPanel header = buildHeader();
-        header.setAlignmentX(Component.LEFT_ALIGNMENT);
-        content.add(header);
-        content.add(Box.createVerticalStrut(14));
-
-        configCard = buildConfigCard();
-        configCard.setAlignmentX(Component.LEFT_ALIGNMENT);
-        content.add(configCard);
-        content.add(Box.createVerticalStrut(14));
-
-        dropZone.setAlignmentX(Component.LEFT_ALIGNMENT);
-        content.add(dropZone);
-        content.add(Box.createVerticalStrut(14));
-
-        transcriptCard = buildTranscriptCard();
-        transcriptCard.setAlignmentX(Component.LEFT_ALIGNMENT);
-        content.add(transcriptCard);
-        content.add(Box.createVerticalStrut(12));
-
-        JPanel footer = buildFooter();
-        footer.setAlignmentX(Component.LEFT_ALIGNMENT);
-        content.add(footer);
-
-        return rootPanel;
+        JPanel content = new JPanel(new BorderLayout());
+        content.add(north, BorderLayout.NORTH);
+        content.add(buildTranscript(), BorderLayout.CENTER);
+        content.add(buildStatusBar(), BorderLayout.SOUTH);
+        return content;
     }
 
-    private JPanel buildHeader() {
-        JPanel header = new JPanel(new BorderLayout(12, 0));
-        header.setOpaque(false);
-        header.setMaximumSize(new Dimension(Integer.MAX_VALUE, 56));
-
-        JPanel left = new JPanel();
-        left.setOpaque(false);
-        left.setLayout(new BoxLayout(left, BoxLayout.X_AXIS));
-
-        ImageIcon logo = AppIcons.hiDpiIcon(42);
-        if (logo != null) {
-            JLabel iconLabel = new JLabel(logo);
-            iconLabel.setAlignmentY(Component.CENTER_ALIGNMENT);
-            left.add(iconLabel);
-            left.add(Box.createHorizontalStrut(12));
+    private JToolBar buildToolBar() {
+        openButton.setToolTipText("Open audio or video files, or drop them on the window");
+        recordButton.setToolTipText("Record from the microphone, then transcribe the recording");
+        cancelButton.setToolTipText("Stop the current work (Esc)");
+        cancelButton.setVisible(false);
+        saveAllButton.setVisible(false);
+        modelCombo.setPreferredSize(new Dimension(300, modelCombo.getPreferredSize().height));
+        modelCombo.setMaximumSize(new Dimension(340, modelCombo.getPreferredSize().height));
+        for (JButton button : List.of(openButton, recordButton, cancelButton, copyButton, saveButton, saveAllButton, clearButton)) {
+            button.setFocusable(false);
         }
 
-        JPanel brandTextStack = new JPanel();
-        brandTextStack.setOpaque(false);
-        brandTextStack.setLayout(new BoxLayout(brandTextStack, BoxLayout.Y_AXIS));
-        brandTextStack.setAlignmentY(Component.CENTER_ALIGNMENT);
-        brandTitleLabel.setFont(brandTitleLabel.getFont().deriveFont(Font.BOLD, 19.5f));
-        brandTitleLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        brandSubtitleLabel.setFont(brandSubtitleLabel.getFont().deriveFont(Font.PLAIN, 12f));
-        brandSubtitleLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        brandUnderline.setAlignmentX(Component.LEFT_ALIGNMENT);
-        brandTextStack.add(brandTitleLabel);
-        brandTextStack.add(Box.createVerticalStrut(1));
-        brandTextStack.add(brandSubtitleLabel);
-        brandTextStack.add(Box.createVerticalStrut(5));
-        brandTextStack.add(brandUnderline);
-        left.add(brandTextStack);
-        header.add(left, BorderLayout.WEST);
-
-        JPanel right = new JPanel();
-        right.setOpaque(false);
-        right.setLayout(new BoxLayout(right, BoxLayout.X_AXIS));
-        runtimeBadge.setAlignmentY(Component.CENTER_ALIGNMENT);
-        themeToggleButton.setPreferredSize(new Dimension(90, 28));
-        themeToggleButton.setMaximumSize(new Dimension(90, 28));
-        themeToggleButton.setAlignmentY(Component.CENTER_ALIGNMENT);
-        right.add(runtimeBadge);
-        right.add(Box.createHorizontalStrut(8));
-        right.add(themeToggleButton);
-        header.add(right, BorderLayout.EAST);
-
-        return header;
+        JToolBar bar = new JToolBar();
+        bar.setFloatable(false);
+        bar.setBorder(new EmptyBorder(4, 6, 4, 6));
+        bar.add(openButton);
+        bar.add(recordButton);
+        bar.add(cancelButton);
+        bar.addSeparator();
+        bar.add(new JLabel("Model "));
+        bar.add(modelCombo);
+        bar.add(Box.createHorizontalGlue());
+        bar.add(copyButton);
+        bar.add(saveButton);
+        bar.add(saveAllButton);
+        bar.add(clearButton);
+        return bar;
     }
 
-    private ThemedControls.CardPanel buildConfigCard() {
-        ThemedControls.CardPanel card = new ThemedControls.CardPanel(theme, 14);
-        card.setLayout(new GridBagLayout());
-        card.setBorder(BorderFactory.createEmptyBorder(12, 16, 12, 16));
-        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 152));
-
-        for (JLabel label : List.of(modelLabel, taskLabel, languageLabel, beamLabel, promptLabel)) {
-            label.setFont(label.getFont().deriveFont(Font.BOLD, 12f));
-        }
-
-        // Row 0: Model selector + Manage models button
-        GridBagConstraints c = new GridBagConstraints();
-        c.gridx = 0;
-        c.gridy = 0;
-        c.anchor = GridBagConstraints.WEST;
-        c.insets = new Insets(0, 0, 8, 12);
-        modelLabel.setLabelFor(modelCombo);
-        card.add(modelLabel, c);
-
-        c.gridx = 1;
-        c.weightx = 1.0;
-        c.fill = GridBagConstraints.HORIZONTAL;
-        c.insets = new Insets(0, 0, 8, 0);
-        JPanel modelBar = new JPanel(new BorderLayout(10, 0));
-        modelBar.setOpaque(false);
-        modelCombo.setPreferredSize(new Dimension(280, 32));
-        manageModelsButton.setPreferredSize(new Dimension(152, 32));
-        modelBar.add(modelCombo, BorderLayout.CENTER);
-        modelBar.add(manageModelsButton, BorderLayout.EAST);
-        card.add(modelBar, c);
-
-        // Row 1: Task | Language | Decoding (Beam) | flush-right Timestamps
-        c.gridx = 0;
-        c.gridy = 1;
-        c.weightx = 0;
-        c.fill = GridBagConstraints.NONE;
-        c.insets = new Insets(0, 0, 8, 12);
-        card.add(taskLabel, c);
-
-        c.gridx = 1;
-        c.weightx = 1.0;
-        c.fill = GridBagConstraints.HORIZONTAL;
-        c.insets = new Insets(0, 0, 8, 0);
-        JPanel optionsBar = new JPanel(new GridBagLayout());
-        optionsBar.setOpaque(false);
-
-        taskGroup = new ThemedControls.SegmentedPillGroup<>(
-                List.of(
-                        new ThemedControls.SegmentedPillGroup.Option<>(TranscriptionTask.TRANSCRIBE, "Transcribe"),
-                        new ThemedControls.SegmentedPillGroup.Option<>(TranscriptionTask.TRANSLATE, "Translate → EN")
-                ),
-                TranscriptionTask.TRANSCRIBE,
-                theme
-        );
-
+    private JPanel buildOptions() {
+        taskCombo.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(
+                    JList<?> list, Object value, int index, boolean selected, boolean focused) {
+                String text = value == TranscriptionTask.TRANSLATE ? "Translate → EN" : "Transcribe";
+                return super.getListCellRendererComponent(list, text, index, selected, focused);
+            }
+        });
+        taskCombo.setToolTipText("Transcribe in the spoken language or translate speech into English");
+        taskLabel.setLabelFor(taskCombo);
         languageCombo.setModel(languageComboModel);
-        languageCombo.setPreferredSize(new Dimension(142, 30));
-        languageCombo.setMinimumSize(new Dimension(132, 30));
         languageLabel.setLabelFor(languageCombo);
         previousLanguageSelection = (LanguageOption) languageCombo.getSelectedItem();
-
-        beamCombo.setPreferredSize(new Dimension(146, 30));
-        beamCombo.setMinimumSize(new Dimension(140, 30));
-        beamLabel.setLabelFor(beamCombo);
-
-        timestampsPill = new ThemedControls.TogglePillButton("Timestamps", true, theme);
-        timestampsPill.setToolTipText("Generate segment timestamps (required for SRT and VTT subtitles)");
-        timestampsPill.setOnToggle(selected -> {
-            userTimestampsPreference = selected;
+        timestampsCheck.setToolTipText("Generate segment timestamps (required for SRT and VTT subtitles)");
+        timestampsCheck.addActionListener(event -> {
+            userTimestampsPreference = timestampsCheck.isSelected();
             if (!batch.isEmpty()) {
                 renderCompletedOutput();
             }
         });
-        skipSilencePill = new ThemedControls.TogglePillButton("Skip silence", false, theme);
-        skipSilencePill.setToolTipText("Detect speech first and skip long silent stretches");
-
-        GridBagConstraints oc = new GridBagConstraints();
-        oc.gridy = 0;
-        oc.anchor = GridBagConstraints.WEST;
-
-        oc.gridx = 0;
-        oc.insets = new Insets(0, 0, 0, 12);
-        optionsBar.add(taskGroup, oc);
-        englishOnlyLabel.setFont(englishOnlyLabel.getFont().deriveFont(Font.PLAIN, 12f));
+        skipSilenceCheck.setToolTipText("Detect speech first and skip long silent stretches");
         englishOnlyLabel.setVisible(false);
-        optionsBar.add(englishOnlyLabel, oc);
-
-        oc.gridx = 1;
-        oc.insets = new Insets(0, 0, 0, 6);
-        optionsBar.add(languageLabel, oc);
-
-        oc.gridx = 2;
-        oc.insets = new Insets(0, 0, 0, 12);
-        optionsBar.add(languageCombo, oc);
-
-        oc.gridx = 3;
-        oc.insets = new Insets(0, 0, 0, 6);
-        optionsBar.add(beamLabel, oc);
-
-        oc.gridx = 4;
-        oc.insets = new Insets(0, 0, 0, 10);
-        optionsBar.add(beamCombo, oc);
-
-        oc.gridx = 5;
-        oc.weightx = 1.0;
-        oc.anchor = GridBagConstraints.EAST;
-        oc.insets = new Insets(0, 0, 0, 0);
-        optionsBar.add(timestampsPill, oc);
-
-        card.add(optionsBar, c);
-
-        // Row 2: Optional conditioning prompt
-        c.gridx = 0;
-        c.gridy = 2;
-        c.weightx = 0;
-        c.fill = GridBagConstraints.NONE;
-        c.insets = new Insets(0, 0, 0, 12);
-        card.add(promptLabel, c);
-
-        c.gridx = 1;
-        c.weightx = 1.0;
-        c.fill = GridBagConstraints.HORIZONTAL;
-        c.insets = new Insets(0, 0, 0, 0);
-        promptField = new ThemedControls.PlaceholderTextField(
-                "Optional prompt or vocabulary hints (speaker names, acronyms, punctuation style)...",
-                theme
-        );
-        promptField.setPreferredSize(new Dimension(420, 31));
-        promptLabel.setLabelFor(promptField);
-        JPanel promptBar = new JPanel(new BorderLayout(10, 0));
-        promptBar.setOpaque(false);
-        promptBar.add(promptField, BorderLayout.CENTER);
-        promptBar.add(skipSilencePill, BorderLayout.EAST);
-        card.add(promptBar, c);
-
-        return card;
-    }
-
-    private ThemedControls.CardPanel buildTranscriptCard() {
-        ThemedControls.CardPanel card = new ThemedControls.CardPanel(theme, 14);
-        card.setLayout(new BorderLayout(0, 10));
-        card.setBorder(BorderFactory.createEmptyBorder(12, 16, 14, 16));
-
-        JPanel topBar = new JPanel(new BorderLayout(12, 0));
-        topBar.setOpaque(false);
-
-        JPanel leftHeader = new JPanel();
-        leftHeader.setOpaque(false);
-        leftHeader.setLayout(new BoxLayout(leftHeader, BoxLayout.X_AXIS));
-        transcriptHeaderLabel.setFont(transcriptHeaderLabel.getFont().deriveFont(Font.BOLD, 14f));
-        transcriptHeaderLabel.setAlignmentY(Component.CENTER_ALIGNMENT);
-        leftHeader.add(transcriptHeaderLabel);
-
-        batchSelectorWrap.setOpaque(false);
-        batchSelectorWrap.setLayout(new BoxLayout(batchSelectorWrap, BoxLayout.X_AXIS));
-        batchSelectorWrap.setAlignmentY(Component.CENTER_ALIGNMENT);
-        batchViewCombo.setPreferredSize(new Dimension(245, 28));
-        batchViewCombo.setMaximumSize(new Dimension(260, 28));
-        batchSelectorWrap.add(Box.createHorizontalStrut(12));
+        beamCombo.setToolTipText("Decoding: greedy is fastest, wider beams can be more accurate");
+        promptField.putClientProperty("JTextField.placeholderText",
+                "Optional prompt or vocabulary hints (speaker names, acronyms, punctuation style)");
+        promptField.getAccessibleContext().setAccessibleName("Prompt");
+        formatCombo.setToolTipText("Output format");
+        formatCombo.addActionListener(event -> {
+            if (formatCombo.getSelectedItem() != null) {
+                handleFormatChanged(selectedFormat());
+            }
+        });
+        reviewButton.setVisible(false);
+        reviewButton.setFocusable(false);
+        reviewButton.addActionListener(event -> setReviewing(!reviewing));
         batchSelectorWrap.add(batchViewCombo);
         batchSelectorWrap.setVisible(false);
-        leftHeader.add(batchSelectorWrap);
-        topBar.add(leftHeader, BorderLayout.WEST);
 
-        formatGroup = new ThemedControls.SegmentedPillGroup<>(
-                List.of(
-                        new ThemedControls.SegmentedPillGroup.Option<>(OutputFormat.TXT, "TXT"),
-                        new ThemedControls.SegmentedPillGroup.Option<>(OutputFormat.SRT, "SRT"),
-                        new ThemedControls.SegmentedPillGroup.Option<>(OutputFormat.VTT, "VTT"),
-                        new ThemedControls.SegmentedPillGroup.Option<>(OutputFormat.JSON, "JSON")
-                ),
-                OutputFormat.TXT,
-                theme
-        );
-        formatGroup.setOnSelect(this::handleFormatChanged);
-        JPanel rightHeader = new JPanel(new BorderLayout(10, 0));
-        rightHeader.setOpaque(false);
-        reviewButton.setVisible(false);
-        reviewButton.addActionListener(event -> setReviewing(!reviewing));
-        rightHeader.add(reviewButton, BorderLayout.WEST);
-        rightHeader.add(formatGroup, BorderLayout.EAST);
-        topBar.add(rightHeader, BorderLayout.EAST);
-        card.add(topBar, BorderLayout.NORTH);
+        JPanel choices = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        choices.add(taskLabel);
+        choices.add(taskCombo);
+        choices.add(englishOnlyLabel);
+        choices.add(languageLabel);
+        choices.add(languageCombo);
+        choices.add(new JLabel("Decoding"));
+        choices.add(beamCombo);
+        choices.add(timestampsCheck);
+        choices.add(skipSilenceCheck);
 
-        transcriptArea.setEditable(true);
-        transcriptArea.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
-        updateEditorPresentation(OutputFormat.TXT);
+        JPanel prompt = new JPanel(new BorderLayout(8, 0));
+        prompt.add(new JLabel("Prompt"), BorderLayout.WEST);
+        prompt.add(promptField, BorderLayout.CENTER);
+        JPanel view = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        view.add(batchSelectorWrap);
+        view.add(reviewButton);
+        view.add(new JLabel("Format"));
+        view.add(formatCombo);
+        prompt.add(view, BorderLayout.EAST);
 
-        transcriptScroll = new JScrollPane(transcriptArea);
-        transcriptScroll.setPreferredSize(new Dimension(860, 185));
-        transcriptScroll.setMinimumSize(new Dimension(480, 130));
-        reviewPanel = new ReviewPanel(theme, message -> setStatus(message, StatusTone.WARNING));
-        transcriptStack.setOpaque(false);
-        transcriptStack.add(transcriptScroll, EDITOR_CARD);
-        transcriptStack.add(reviewPanel, REVIEW_CARD);
-        card.add(transcriptStack, BorderLayout.CENTER);
-
-        return card;
+        JPanel options = new JPanel(new BorderLayout(0, 6));
+        options.setBorder(new EmptyBorder(2, 6, 8, 6));
+        options.add(choices, BorderLayout.NORTH);
+        options.add(prompt, BorderLayout.SOUTH);
+        return options;
     }
 
-    private JPanel buildFooter() {
-        JPanel footer = new JPanel(new BorderLayout(0, 10));
-        footer.setOpaque(false);
+    private JPanel buildTranscript() {
+        transcriptArea.setEditable(true);
+        transcriptArea.setBorder(new EmptyBorder(8, 10, 8, 10));
+        updateEditorPresentation(OutputFormat.TXT);
 
-        JPanel progressRow = new JPanel(new BorderLayout(12, 0));
-        progressRow.setOpaque(false);
+        Border edges = BorderFactory.createMatteBorder(1, 0, 1, 0, new Color(128, 128, 128, 60));
+        transcriptScroll = new JScrollPane(transcriptArea);
+        transcriptScroll.setBorder(edges);
+        reviewPanel = new ReviewPanel(message -> setStatus(message, StatusTone.WARNING));
+        reviewPanel.setBorder(edges);
+        transcriptStack.add(transcriptScroll, EDITOR_CARD);
+        transcriptStack.add(reviewPanel, REVIEW_CARD);
 
-        statusDot = new ThemedControls.StatusDot(theme.success());
-        statusLabel.setFont(statusLabel.getFont().deriveFont(Font.PLAIN, 12.5f));
-        progressBar = new ThemedControls.AmethystProgressBar(theme);
+        JPanel center = new JPanel(new BorderLayout());
+        center.add(transcriptStack, BorderLayout.CENTER);
+        return center;
+    }
 
-        JPanel statusLine = new JPanel();
-        statusLine.setOpaque(false);
-        statusLine.setLayout(new BoxLayout(statusLine, BoxLayout.X_AXIS));
-        statusDot.setAlignmentY(Component.CENTER_ALIGNMENT);
-        statusLabel.setAlignmentY(Component.CENTER_ALIGNMENT);
-        statusLine.add(statusDot);
-        statusLine.add(Box.createHorizontalStrut(8));
-        statusLine.add(statusLabel);
+    private JPanel buildStatusBar() {
+        progressBar.setPreferredSize(new Dimension(160, progressBar.getPreferredSize().height));
+        progressBar.setVisible(false);
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        right.add(progressBar);
+        right.add(runtimeLabel);
+        JPanel bar = new JPanel(new BorderLayout(12, 0));
+        bar.setBorder(new EmptyBorder(5, 10, 5, 10));
+        bar.add(statusLabel, BorderLayout.CENTER);
+        bar.add(right, BorderLayout.EAST);
+        return bar;
+    }
 
-        JPanel statusStack = new JPanel(new BorderLayout(0, 6));
-        statusStack.setOpaque(false);
-        statusStack.add(statusLine, BorderLayout.NORTH);
-        statusStack.add(progressBar, BorderLayout.CENTER);
-        progressRow.add(statusStack, BorderLayout.CENTER);
-
-        cancelButton.setPreferredSize(new Dimension(96, 30));
-        cancelButton.setVisible(false);
-        progressRow.add(cancelButton, BorderLayout.EAST);
-        footer.add(progressRow, BorderLayout.NORTH);
-
-        JPanel buttonRow = new JPanel(new BorderLayout());
-        buttonRow.setOpaque(false);
-
-        JPanel leftActions = new JPanel();
-        leftActions.setOpaque(false);
-        leftActions.setLayout(new BoxLayout(leftActions, BoxLayout.X_AXIS));
-        copyButton.setPreferredSize(new Dimension(96, 33));
-        copyButton.setMaximumSize(new Dimension(96, 33));
-        clearButton.setPreferredSize(new Dimension(96, 33));
-        clearButton.setMaximumSize(new Dimension(96, 33));
-        leftActions.add(copyButton);
-        leftActions.add(Box.createHorizontalStrut(8));
-        leftActions.add(clearButton);
-        leftActions.add(Box.createHorizontalStrut(8));
-        recordButton.setPreferredSize(new Dimension(110, 33));
-        recordButton.setMaximumSize(new Dimension(110, 33));
-        recordButton.setToolTipText("Record from the microphone, then transcribe the recording");
-        leftActions.add(recordButton);
-        buttonRow.add(leftActions, BorderLayout.WEST);
-
-        JPanel rightActions = new JPanel();
-        rightActions.setOpaque(false);
-        rightActions.setLayout(new BoxLayout(rightActions, BoxLayout.X_AXIS));
-
-        batchSaveWrap.setOpaque(false);
-        batchSaveWrap.setLayout(new BoxLayout(batchSaveWrap, BoxLayout.X_AXIS));
-        saveAllButton.setPreferredSize(new Dimension(176, 33));
-        saveAllButton.setMaximumSize(new Dimension(176, 33));
-        batchSaveWrap.add(saveAllButton);
-        batchSaveWrap.add(Box.createHorizontalStrut(8));
-        batchSaveWrap.setVisible(false);
-
-        saveButton.setPreferredSize(new Dimension(188, 33));
-        saveButton.setMaximumSize(new Dimension(188, 33));
-        rightActions.add(batchSaveWrap);
-        rightActions.add(saveButton);
-        buttonRow.add(rightActions, BorderLayout.EAST);
-
-        footer.add(buttonRow, BorderLayout.SOUTH);
-        return footer;
+    private OutputFormat selectedFormat() {
+        return (OutputFormat) formatCombo.getSelectedItem();
     }
 
     private void wireActions() {
-        themeToggleButton.addActionListener(event -> toggleThemeAndPersist());
-        manageModelsButton.addActionListener(event -> openModelManagerDialog());
+        openButton.addActionListener(event -> {
+            if (!transcribing) {
+                chooseMediaFiles();
+            }
+        });
+        FileDrop.install(getRootPane(), this::handleDroppedPaths);
+        FileDrop.install(transcriptArea, this::handleDroppedPaths);
         copyButton.addActionListener(event -> copyTranscript());
         clearButton.addActionListener(event -> clearTranscript());
         saveButton.addActionListener(event -> saveTranscript());
@@ -982,12 +661,6 @@ public final class MainWindow extends JFrame {
                 transcriptionAgent.close();
             }
         });
-    }
-
-    private void toggleThemeAndPersist() {
-        UiTheme next = theme.dark() ? UiTheme.lightTheme() : UiTheme.darkTheme();
-        UiTheme.persistPreference(next.dark());
-        applyTheme(next);
     }
 
     private void handleCancelAction() {
@@ -1145,13 +818,11 @@ public final class MainWindow extends JFrame {
 
     private void handleFormatChanged(OutputFormat format) {
         if (format == OutputFormat.SRT || format == OutputFormat.VTT) {
-            timestampsPill.setSelected(true);
-            timestampsPill.setEnabled(false);
-            timestampsPill.setLocked(true);
+            timestampsCheck.setSelected(true);
+            timestampsCheck.setEnabled(false);
         } else {
-            timestampsPill.setLocked(false);
-            timestampsPill.setSelected(userTimestampsPreference);
-            timestampsPill.setEnabled(!transcribing);
+            timestampsCheck.setSelected(userTimestampsPreference);
+            timestampsCheck.setEnabled(!transcribing);
         }
         updateEditorPresentation(format);
         updateSaveLabels();
@@ -1162,7 +833,7 @@ public final class MainWindow extends JFrame {
     }
 
     private void updateSaveLabels() {
-        String extension = "." + formatGroup.selectedValue().extension() + "...";
+        String extension = "." + selectedFormat().extension() + "...";
         boolean many = batch.completed().size() > 1;
         String scope = !many ? "" : selectedView() == BatchSession.COMBINED ? "combined " : "this ";
         saveButton.setText("Save " + scope + extension);
@@ -1203,7 +874,7 @@ public final class MainWindow extends JFrame {
         modelCombo.setEnabled(!transcribing && hasModels);
         syncModelCapabilities();
         if (!hasModels && downloadService.activeDownloads().isEmpty()) {
-            setStatus("No models installed  ·  Open Manage models to install one.", StatusTone.WARNING);
+            setStatus("No models installed  ·  Use Models > Manage Whisper Models to install one.", StatusTone.WARNING);
         } else if (!dependencyReport.hasIssues() && !transcribing && downloadService.activeDownloads().isEmpty()) {
             if (batch.isEmpty() && currentStatusTone != StatusTone.WARNING) {
                 setStatus("Ready.", StatusTone.SUCCESS);
@@ -1220,9 +891,9 @@ public final class MainWindow extends JFrame {
                 previousLanguageSelection = currentOpt;
             }
             languageLockedByEnglishModel = true;
-            taskGroup.setSelectedValue(TranscriptionTask.TRANSCRIBE);
-            taskGroup.setEnabled(false);
-            taskGroup.setToolTipText("English-only (.en) model selected. Install medium, large-v3, or large-v3-turbo for translation.");
+            taskCombo.setSelectedItem(TranscriptionTask.TRANSCRIBE);
+            taskCombo.setEnabled(false);
+            taskCombo.setToolTipText("English-only (.en) model selected. Install medium, large-v3, or large-v3-turbo for translation.");
 
             suppressLanguagePrompt = true;
             try {
@@ -1250,8 +921,8 @@ public final class MainWindow extends JFrame {
                 }
             }
             showEnglishOnlyHint(false);
-            taskGroup.setEnabled(!transcribing);
-            taskGroup.setToolTipText("Transcribe in the spoken language or translate speech into English");
+            taskCombo.setEnabled(!transcribing);
+            taskCombo.setToolTipText("Transcribe in the spoken language or translate speech into English");
             languageCombo.setEnabled(!transcribing);
             languageCombo.setToolTipText("Select spoken language or leave on Auto-detect");
         }
@@ -1259,7 +930,7 @@ public final class MainWindow extends JFrame {
 
     private void showEnglishOnlyHint(boolean englishOnly) {
         englishOnlyLabel.setVisible(englishOnly);
-        taskGroup.setVisible(!englishOnly);
+        taskCombo.setVisible(!englishOnly);
         languageLabel.setVisible(!englishOnly);
         languageCombo.setVisible(!englishOnly);
     }
@@ -1309,7 +980,7 @@ public final class MainWindow extends JFrame {
             return;
         }
         scanning = true;
-        dropZone.setEnabled(false);
+        openButton.setEnabled(false);
         setStatus("Scanning...", StatusTone.ACCENT);
         // Walking a large folder can take seconds, so it stays off the event thread.
         new SwingWorker<AudioInputAgent.BatchSelection, Void>() {
@@ -1324,7 +995,7 @@ public final class MainWindow extends JFrame {
                     return;
                 }
                 scanning = false;
-                dropZone.setEnabled(!transcribing);
+                openButton.setEnabled(!transcribing);
                 Runnable apply = () -> {
                     try {
                         startSelection(get());
@@ -1364,7 +1035,7 @@ public final class MainWindow extends JFrame {
                 reviewPanel.release();
                 recorder.start();
                 recordButton.setText("Stop");
-                dropZone.setEnabled(false);
+                openButton.setEnabled(false);
                 setStatus("Recording... press Stop to transcribe.", StatusTone.ACCENT);
             } catch (Exception e) {
                 setStatus("Could not record: " + e.getMessage(), StatusTone.WARNING);
@@ -1389,7 +1060,7 @@ public final class MainWindow extends JFrame {
                 }
                 recordButton.setText("Record");
                 recordButton.setEnabled(true);
-                dropZone.setEnabled(true);
+                openButton.setEnabled(true);
                 try {
                     handleDroppedPaths(List.of(get()));
                 } catch (InterruptedException e) {
@@ -1453,7 +1124,7 @@ public final class MainWindow extends JFrame {
         hasUnsavedManualEdits = false;
 
         batchSelectorWrap.setVisible(false);
-        batchSaveWrap.setVisible(false);
+        saveAllButton.setVisible(false);
         setProgrammaticText("");
 
         if (!skippedWarnings.isEmpty()) {
@@ -1474,12 +1145,12 @@ public final class MainWindow extends JFrame {
             language = null;
         }
 
-        TranscriptionTask task = englishOnly ? TranscriptionTask.TRANSCRIBE : taskGroup.selectedValue();
+        TranscriptionTask task = englishOnly ? TranscriptionTask.TRANSCRIBE : ((TranscriptionTask) taskCombo.getSelectedItem());
         BeamOption beamOption = (BeamOption) beamCombo.getSelectedItem();
         int beamSize = beamOption == null ? 1 : beamOption.beamSize();
 
-        OutputFormat format = formatGroup.selectedValue();
-        boolean timestamps = timestampsPill.isSelected() || format == OutputFormat.SRT || format == OutputFormat.VTT;
+        OutputFormat format = selectedFormat();
+        boolean timestamps = timestampsCheck.isSelected() || format == OutputFormat.SRT || format == OutputFormat.VTT;
         String prompt = promptField.getText();
 
         return TranscriptionOptions.defaults()
@@ -1488,7 +1159,7 @@ public final class MainWindow extends JFrame {
                 .withBeamSize(beamSize)
                 .withTimestamps(timestamps)
                 .withInitialPrompt(prompt)
-                .withSkipSilence(skipSilencePill.isSelected());
+                .withSkipSilence(skipSilenceCheck.isSelected());
     }
 
     private void runNextBatchJob(ModelDescriptor model, TranscriptionOptions options, long runGen) {
@@ -1539,9 +1210,7 @@ public final class MainWindow extends JFrame {
         List<BatchSession.Item> completed = batch.completed();
         if (!completed.isEmpty()) {
             String actualProvider = completed.get(completed.size() - 1).result().provider();
-            runtimeBadge.setText(StatusText.runtimeBadge(actualProvider));
-            runtimeBadge.revalidate();
-            runtimeBadge.repaint();
+            runtimeLabel.setText(StatusText.runtimeBadge(actualProvider));
         }
         populateBatchSelector();
         renderCompletedOutput();
@@ -1579,7 +1248,7 @@ public final class MainWindow extends JFrame {
     }
 
     private boolean warnIfTimedSubtitlesLackTimestamps() {
-        OutputFormat format = formatGroup.selectedValue();
+        OutputFormat format = selectedFormat();
         if (format != OutputFormat.SRT && format != OutputFormat.VTT) {
             return false;
         }
@@ -1606,11 +1275,11 @@ public final class MainWindow extends JFrame {
                 batchViewCombo.setModel(model);
                 batchViewCombo.setSelectedIndex(0);
                 batchSelectorWrap.setVisible(true);
-                batchSaveWrap.setVisible(true);
+                saveAllButton.setVisible(true);
             } else {
                 batchViewCombo.setModel(model);
                 batchSelectorWrap.setVisible(false);
-                batchSaveWrap.setVisible(false);
+                saveAllButton.setVisible(false);
             }
         } finally {
             suppressBatchComboEvent = false;
@@ -1623,7 +1292,7 @@ public final class MainWindow extends JFrame {
             updateActionButtons();
             return;
         }
-        setProgrammaticText(batch.text(selectedView(), formatGroup.selectedValue(), timestampsPill.isSelected()));
+        setProgrammaticText(batch.text(selectedView(), selectedFormat(), timestampsCheck.isSelected()));
         recomputeUnsavedManualEdits();
         transcriptArea.setCaretPosition(0);
         updateSaveLabels();
@@ -1700,7 +1369,6 @@ public final class MainWindow extends JFrame {
         boolean canSave = !transcribing && hasText;
         boolean canSaveBatch = !transcribing && batch.completed().size() > 1;
         reviewButton.setVisible(!transcribing && !batch.isEmpty() && selectedView() != BatchSession.COMBINED);
-        dropZone.setCompact(transcribing || !batch.isEmpty() || hasText);
 
         copyButton.setEnabled(canCopy);
         clearButton.setEnabled(canClear);
@@ -1721,16 +1389,15 @@ public final class MainWindow extends JFrame {
     }
 
     private void setControlsBusy(boolean busy) {
-        dropZone.setEnabled(!busy);
-        manageModelsButton.setEnabled(!busy);
+        openButton.setEnabled(!busy);
         modelCombo.setEnabled(!busy && modelCombo.getItemCount() > 0);
         beamCombo.setEnabled(!busy);
         promptField.setEnabled(!busy);
-        OutputFormat format = formatGroup.selectedValue();
-        timestampsPill.setEnabled(!busy && format != OutputFormat.SRT && format != OutputFormat.VTT);
-        skipSilencePill.setEnabled(!busy);
+        OutputFormat format = selectedFormat();
+        timestampsCheck.setEnabled(!busy && format != OutputFormat.SRT && format != OutputFormat.VTT);
+        skipSilenceCheck.setEnabled(!busy);
         recordButton.setEnabled(!busy);
-        formatGroup.setEnabled(!busy);
+        formatCombo.setEnabled(!busy);
         transcriptArea.setEditable(!busy);
         batchViewCombo.setEnabled(!busy);
         syncModelCapabilities();
@@ -1816,7 +1483,7 @@ public final class MainWindow extends JFrame {
             return;
         }
         Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
-        setStatus("Copied " + formatGroup.selectedValue().name() + " output to clipboard.", StatusTone.SUCCESS);
+        setStatus("Copied " + selectedFormat().name() + " output to clipboard.", StatusTone.SUCCESS);
     }
 
     private void clearTranscript() {
@@ -1829,7 +1496,7 @@ public final class MainWindow extends JFrame {
         batch.clear();
         hasUnsavedManualEdits = false;
         batchSelectorWrap.setVisible(false);
-        batchSaveWrap.setVisible(false);
+        saveAllButton.setVisible(false);
         setProgrammaticText("");
         setStatus("Ready.", StatusTone.SUCCESS);
         updateActionButtons();
@@ -1862,7 +1529,7 @@ public final class MainWindow extends JFrame {
         if (text.isBlank() || transcribing) {
             return;
         }
-        OutputFormat format = formatGroup.selectedValue();
+        OutputFormat format = selectedFormat();
         File suggestedFile = suggestedSingleOutputFile(format);
 
         JFileChooser chooser = new JFileChooser();
@@ -1914,7 +1581,7 @@ public final class MainWindow extends JFrame {
         if (batch.isEmpty() || transcribing) {
             return;
         }
-        OutputFormat format = formatGroup.selectedValue();
+        OutputFormat format = selectedFormat();
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Choose folder for batch ." + format.extension() + " files");
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
@@ -1933,7 +1600,7 @@ public final class MainWindow extends JFrame {
             for (int i = 0; i < completed.size(); i++) {
                 String edited = batch.editedText(i, format).orElse(null);
                 String rendered = edited == null
-                        ? batch.export(i, format, timestampsPill.isSelected())
+                        ? batch.export(i, format, timestampsCheck.isSelected())
                         : edited.endsWith("\n") ? edited : edited + System.lineSeparator();
                 TranscriptFiles.writeNew(dir, TranscriptFiles.stem(completed.get(i).sourceFile()), format, rendered);
                 if (edited != null) {
@@ -1964,18 +1631,10 @@ public final class MainWindow extends JFrame {
     private void setStatus(String message, StatusTone tone) {
         currentStatusTone = tone;
         statusLabel.setText(message);
-        if (statusDot != null) {
-            statusDot.setColor(colorForTone(tone));
-        }
-    }
-
-    private Color colorForTone(StatusTone tone) {
-        return switch (tone) {
-            case SUCCESS -> theme.success();
-            case ACCENT -> theme.accent();
-            case WARNING -> theme.warning();
-            case MUTED -> theme.muted();
-        };
+        statusLabel.setToolTipText(message);
+        statusLabel.setForeground(tone == StatusTone.WARNING
+                ? ThemeSupport.warning()
+                : UIManager.getColor("Label.foreground"));
     }
 
     private enum StatusTone {
@@ -2032,25 +1691,6 @@ public final class MainWindow extends JFrame {
         }
     }
 
-    /** Subtle 3px sculpted amethyst bar matching assets/brand/wordmark.png. */
-    private final class AccentUnderlineBar extends JComponent {
-        private AccentUnderlineBar() {
-            setFocusable(false);
-            setPreferredSize(new Dimension(54, 3));
-            setMinimumSize(new Dimension(54, 3));
-            setMaximumSize(new Dimension(54, 3));
-        }
-
-        @Override
-        protected void paintComponent(Graphics graphics) {
-            Graphics2D g2 = (Graphics2D) graphics.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setPaint(new GradientPaint(0, 0, theme.accentStrong(), getWidth(), 0, theme.accentGlow()));
-            g2.fillRoundRect(0, 0, getWidth(), getHeight(), 3, 3);
-            g2.dispose();
-        }
-    }
-
     private record LanguageOption(String code, String label) {
         @Override
         public String toString() {
@@ -2089,53 +1729,14 @@ public final class MainWindow extends JFrame {
         }
     }
 
-    private final class SimpleComboRenderer extends DefaultListCellRenderer {
-        @Override
-        public Component getListCellRendererComponent(
-                JList<?> list,
-                Object value,
-                int index,
-                boolean isSelected,
-                boolean cellHasFocus
-        ) {
-            JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
-            if (!isSelected) {
-                label.setForeground(theme.text());
-                label.setBackground(theme.field());
-            } else {
-                label.setForeground(theme.accentText());
-                label.setBackground(theme.accent());
-            }
-            label.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
-            return label;
-        }
-    }
-
     private final class ModelComboRenderer extends DefaultListCellRenderer {
         @Override
         public Component getListCellRendererComponent(
-                JList<?> list,
-                Object value,
-                int index,
-                boolean isSelected,
-                boolean cellHasFocus
-        ) {
+                JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
             JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
-            if (value instanceof ModelComboItem item) {
-                label.setText(item.toString());
-                if (!item.ready() && (!isSelected || index < 0)) {
-                    label.setForeground(theme.subtle());
-                } else if (!isSelected) {
-                    label.setForeground(theme.text());
-                }
+            if (value instanceof ModelComboItem item && !item.ready() && !isSelected) {
+                label.setForeground(UIManager.getColor("Label.disabledForeground"));
             }
-            if (!isSelected) {
-                label.setBackground(theme.field());
-            } else {
-                label.setForeground(theme.accentText());
-                label.setBackground(theme.accent());
-            }
-            label.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
             return label;
         }
     }

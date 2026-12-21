@@ -9,7 +9,7 @@ import com.jwhisper.platform.PlatformAgent;
 import com.jwhisper.transcribe.TranscriptionAgent;
 import com.jwhisper.ui.AppIcons;
 import com.jwhisper.ui.MainWindow;
-import com.jwhisper.ui.UiTheme;
+import com.jwhisper.ui.ThemeSupport;
 import com.jwhisper.whisper.UnavailableWhisperEngine;
 import com.jwhisper.whisper.WhisperEngineAgent;
 import com.jwhisper.whisper.WhisperOnnxEngine;
@@ -25,10 +25,8 @@ public final class JWhisperApp {
         AppIcons.installTaskbarIcon();
         SwingUtilities.invokeLater(() -> {
             PlatformAgent platformAgent = new PlatformAgent();
-            platformAgent.useSystemLookAndFeel();
+            ThemeSupport.apply(ThemeSupport.saved());
             AppIcons.installTaskbarIcon();
-            UiTheme theme = UiTheme.current();
-            theme.applyGlobalDefaults();
 
             DependencyAgent dependencyAgent = new DependencyAgent(platformAgent);
             DependencyReport dependencyReport = dependencyAgent.checkStartupDependencies();

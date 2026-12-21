@@ -7,14 +7,10 @@ import com.jwhisper.model.ModelDownloadState;
 import com.jwhisper.model.ModelDownloadStatus;
 import com.jwhisper.model.ModelManagerAgent;
 
-import javax.swing.AbstractAction;
-import javax.swing.BorderFactory;
 import javax.swing.Box;
-import javax.swing.BoxLayout;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
-import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
@@ -23,25 +19,22 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
+import javax.swing.JToolBar;
 import javax.swing.KeyStroke;
-import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
-import javax.swing.ScrollPaneConstants;
-import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
+import javax.swing.AbstractAction;
+import javax.swing.BorderFactory;
+import javax.swing.border.EmptyBorder;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.Font;
+import java.awt.FlowLayout;
 import java.awt.Frame;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
-import java.awt.RenderingHints;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -53,7 +46,6 @@ import java.util.function.Consumer;
 public final class ModelManagerDialog extends JDialog {
     private final ModelManagerAgent modelManagerAgent;
     private final ModelDownloadService downloadService;
-    private final UiTheme theme;
     private final Runnable onModelsChanged;
     private final Consumer<ModelDescriptor> beforeDeleteModel;
     private final ModelDownloadListener downloadListener;
@@ -62,9 +54,8 @@ public final class ModelManagerDialog extends JDialog {
     private final JList<ModelDescriptor> installedList = new JList<>(installedListModel);
     private final JComboBox<ModelDescriptor> availableCombo = new JComboBox<>();
 
-    private final ThemedControls.StatusDot statusDot;
     private final JLabel statusLabel = new JLabel("Ready.");
-    private final ThemedControls.AmethystProgressBar progressBar;
+    private final JProgressBar progressBar = new JProgressBar(0, 100);
 
     private final JButton downloadButton = new JButton("Download model");
     private final JButton cancelDownloadButton = new JButton("Cancel download");
@@ -79,28 +70,23 @@ public final class ModelManagerDialog extends JDialog {
             Frame owner,
             ModelManagerAgent modelManagerAgent,
             ModelDownloadService downloadService,
-            UiTheme theme,
             Runnable onModelsChanged
     ) {
-        this(owner, modelManagerAgent, downloadService, theme, onModelsChanged, descriptor -> {});
+        this(owner, modelManagerAgent, downloadService, onModelsChanged, descriptor -> {});
     }
 
     public ModelManagerDialog(
             Frame owner,
             ModelManagerAgent modelManagerAgent,
             ModelDownloadService downloadService,
-            UiTheme theme,
             Runnable onModelsChanged,
             Consumer<ModelDescriptor> beforeDeleteModel
     ) {
         super(owner, "Whisper Models — JWhisper", true);
         this.modelManagerAgent = modelManagerAgent;
         this.downloadService = downloadService;
-        this.theme = theme;
         this.onModelsChanged = onModelsChanged;
         this.beforeDeleteModel = beforeDeleteModel == null ? (descriptor -> {}) : beforeDeleteModel;
-        this.statusDot = new ThemedControls.StatusDot(theme.success());
-        this.progressBar = new ThemedControls.AmethystProgressBar(theme);
         this.downloadListener = state -> SwingUtilities.invokeLater(() -> handleDownloadUpdate(state));
 
         AppIcons.applyToWindow(this);
@@ -113,46 +99,15 @@ public final class ModelManagerDialog extends JDialog {
         updateButtons();
 
         pack();
-        setMinimumSize(new Dimension(720, 480));
-        setSize(new Dimension(750, 505));
+        setMinimumSize(new Dimension(620, 380));
+        setSize(new Dimension(760, 460));
         setLocationRelativeTo(owner);
         downloadService.addListener(downloadListener);
     }
 
     private JPanel buildContent() {
-        JPanel root = new JPanel(new BorderLayout(0, 14));
-        root.setBackground(theme.background());
-        root.setBorder(BorderFactory.createEmptyBorder(18, 22, 18, 22));
-
-        JPanel header = new JPanel(new BorderLayout(12, 0));
-        header.setOpaque(false);
-        ImageIcon icon = AppIcons.hiDpiIcon(36);
-        if (icon != null) {
-            header.add(new JLabel(icon), BorderLayout.WEST);
-        }
-        JPanel titleStack = new JPanel(new BorderLayout(0, 2));
-        titleStack.setOpaque(false);
-        JLabel title = new JLabel("Whisper Model Store");
-        title.setForeground(theme.text());
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 17.5f));
-        JLabel subtitle = new JLabel("Revision-pinned local Whisper ONNX models (~/.jwhisper/models)");
-        subtitle.setForeground(theme.muted());
-        subtitle.setFont(subtitle.getFont().deriveFont(Font.PLAIN, 12f));
-        titleStack.add(title, BorderLayout.NORTH);
-        titleStack.add(subtitle, BorderLayout.SOUTH);
-        header.add(titleStack, BorderLayout.CENTER);
-        root.add(header, BorderLayout.NORTH);
-
-        ThemedControls.CardPanel card = new ThemedControls.CardPanel(theme, 14);
-        card.setLayout(new GridBagLayout());
-        card.setBorder(BorderFactory.createEmptyBorder(14, 16, 16, 16));
-
         installedList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         installedList.setCellRenderer(new InstalledModelRenderer());
-        installedList.setForeground(theme.text());
-        installedList.setBackground(theme.field());
-        installedList.setFixedCellHeight(54);
-        installedList.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
         installedList.addListSelectionListener(event -> updateButtons());
         installedList.addMouseListener(new MouseAdapter() {
             @Override
@@ -166,128 +121,54 @@ public final class ModelManagerDialog extends JDialog {
             }
         });
 
-        JScrollPane scrollPane = new JScrollPane(installedList);
-        scrollPane.setPreferredSize(new Dimension(600, 196));
-        scrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        ThemedControls.styleScrollPane(scrollPane, theme);
-
         DefaultComboBoxModel<ModelDescriptor> availableModel = new DefaultComboBoxModel<>();
         modelManagerAgent.availableModels().forEach(availableModel::addElement);
         availableCombo.setModel(availableModel);
         availableCombo.setRenderer(new CatalogComboRenderer());
-        availableCombo.setPreferredSize(new Dimension(380, 34));
-        ThemedControls.styleComboBox(availableCombo, theme);
         availableCombo.addActionListener(event -> updateButtons());
-
-        defaultButton.setPreferredSize(new Dimension(108, 28));
-        deleteButton.setPreferredSize(new Dimension(86, 28));
-        downloadButton.setPreferredSize(new Dimension(150, 34));
-        cancelDownloadButton.setPreferredSize(new Dimension(142, 34));
         cancelDownloadButton.setVisible(false);
-        closeButton.setPreferredSize(new Dimension(96, 33));
-
-        theme.styleButton(defaultButton, UiTheme.ButtonRole.NORMAL);
-        theme.styleButton(deleteButton, UiTheme.ButtonRole.DANGER);
-        theme.styleButton(downloadButton, UiTheme.ButtonRole.PRIMARY);
-        theme.styleButton(cancelDownloadButton, UiTheme.ButtonRole.DANGER);
-        theme.styleButton(closeButton, UiTheme.ButtonRole.NORMAL);
-
-        // Installed header row: label on left, contextual Set default / Delete actions on right
-        JPanel installedHeader = new JPanel(new BorderLayout(12, 0));
-        installedHeader.setOpaque(false);
-        JLabel installedLabel = new JLabel("Installed models");
-        installedLabel.setForeground(theme.muted());
-        installedLabel.setFont(installedLabel.getFont().deriveFont(Font.BOLD, 12.5f));
-        installedLabel.setLabelFor(installedList);
-        installedHeader.add(installedLabel, BorderLayout.WEST);
-
-        JPanel installedActions = new JPanel();
-        installedActions.setOpaque(false);
-        installedActions.setLayout(new BoxLayout(installedActions, BoxLayout.X_AXIS));
-        installedActions.add(defaultButton);
-        installedActions.add(Box.createHorizontalStrut(8));
-        installedActions.add(deleteButton);
-        installedHeader.add(installedActions, BorderLayout.EAST);
-
-        GridBagConstraints constraints = new GridBagConstraints();
-        constraints.gridx = 0;
-        constraints.gridy = 0;
-        constraints.weightx = 1;
-        constraints.weighty = 0;
-        constraints.fill = GridBagConstraints.HORIZONTAL;
-        constraints.insets = new Insets(0, 0, 8, 0);
-        card.add(installedHeader, constraints);
-
-        constraints.gridy = 1;
-        constraints.weighty = 1;
-        constraints.fill = GridBagConstraints.BOTH;
-        constraints.insets = new Insets(0, 0, 14, 0);
-        card.add(scrollPane, constraints);
-
-        constraints.gridy = 2;
-        constraints.weighty = 0;
-        constraints.fill = GridBagConstraints.NONE;
-        constraints.anchor = GridBagConstraints.WEST;
-        constraints.insets = new Insets(0, 0, 6, 0);
-        JLabel catalogLabel = new JLabel("Download from catalog");
-        catalogLabel.setForeground(theme.muted());
-        catalogLabel.setFont(catalogLabel.getFont().deriveFont(Font.BOLD, 12.5f));
-        catalogLabel.setLabelFor(availableCombo);
-        card.add(catalogLabel, constraints);
-
-        JPanel downloadRow = new JPanel(new GridBagLayout());
-        downloadRow.setOpaque(false);
-        GridBagConstraints comboConstraints = new GridBagConstraints();
-        comboConstraints.gridx = 0;
-        comboConstraints.gridy = 0;
-        comboConstraints.weightx = 1;
-        comboConstraints.fill = GridBagConstraints.HORIZONTAL;
-        comboConstraints.insets = new Insets(0, 0, 0, 10);
-        downloadRow.add(availableCombo, comboConstraints);
-
-        comboConstraints.gridx = 1;
-        comboConstraints.weightx = 0;
-        comboConstraints.fill = GridBagConstraints.NONE;
-        comboConstraints.insets = new Insets(0, 0, 0, 0);
-        downloadRow.add(downloadButton, comboConstraints);
-
-        comboConstraints.gridx = 2;
-        comboConstraints.insets = new Insets(0, 8, 0, 0);
-        downloadRow.add(cancelDownloadButton, comboConstraints);
-
-        constraints.gridy = 3;
-        constraints.fill = GridBagConstraints.HORIZONTAL;
-        constraints.insets = new Insets(0, 0, 0, 0);
-        card.add(downloadRow, constraints);
-        root.add(card, BorderLayout.CENTER);
-
-        // Footer: flush-left status + progress, flush-right Close button
         progressBar.setVisible(false);
-        JPanel footer = new JPanel(new BorderLayout(14, 0));
-        footer.setOpaque(false);
+        for (JButton button : List.of(downloadButton, cancelDownloadButton, defaultButton, deleteButton, closeButton)) {
+            button.setFocusable(false);
+        }
 
-        JPanel statusStack = new JPanel(new BorderLayout(0, 6));
-        statusStack.setOpaque(false);
+        JToolBar toolBar = new JToolBar();
+        toolBar.setFloatable(false);
+        toolBar.setBorder(new EmptyBorder(4, 6, 4, 6));
+        toolBar.add(new JLabel("Installed models"));
+        toolBar.add(Box.createHorizontalGlue());
+        toolBar.add(defaultButton);
+        toolBar.add(deleteButton);
 
-        JPanel statusLine = new JPanel();
-        statusLine.setOpaque(false);
-        statusLine.setLayout(new BoxLayout(statusLine, BoxLayout.X_AXIS));
-        statusLabel.setHorizontalAlignment(SwingConstants.LEFT);
-        statusLabel.setForeground(theme.muted());
-        statusLabel.setFont(statusLabel.getFont().deriveFont(Font.PLAIN, 12.5f));
-        statusLine.add(statusDot);
-        statusLine.add(Box.createHorizontalStrut(8));
-        statusLine.add(statusLabel);
+        JScrollPane scrollPane = new JScrollPane(installedList);
+        scrollPane.setBorder(BorderFactory.createMatteBorder(1, 0, 1, 0, new Color(128, 128, 128, 60)));
 
-        statusStack.add(statusLine, BorderLayout.CENTER);
-        statusStack.add(progressBar, BorderLayout.SOUTH);
-        footer.add(statusStack, BorderLayout.CENTER);
+        JPanel download = new JPanel(new BorderLayout(8, 0));
+        download.add(new JLabel("Download"), BorderLayout.WEST);
+        download.add(availableCombo, BorderLayout.CENTER);
+        JPanel downloadButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        downloadButtons.add(downloadButton);
+        downloadButtons.add(cancelDownloadButton);
+        download.add(downloadButtons, BorderLayout.EAST);
+        download.setBorder(new EmptyBorder(8, 10, 8, 10));
 
-        JPanel closeWrap = new JPanel(new BorderLayout());
-        closeWrap.setOpaque(false);
-        closeWrap.add(closeButton, BorderLayout.EAST);
-        footer.add(closeWrap, BorderLayout.EAST);
-        root.add(footer, BorderLayout.SOUTH);
+        JPanel status = new JPanel(new BorderLayout(12, 0));
+        status.setBorder(new EmptyBorder(5, 10, 5, 10));
+        status.add(statusLabel, BorderLayout.CENTER);
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        progressBar.setPreferredSize(new Dimension(160, progressBar.getPreferredSize().height));
+        right.add(progressBar);
+        right.add(closeButton);
+        status.add(right, BorderLayout.EAST);
+
+        JPanel south = new JPanel(new BorderLayout());
+        south.add(download, BorderLayout.NORTH);
+        south.add(status, BorderLayout.SOUTH);
+
+        JPanel root = new JPanel(new BorderLayout());
+        root.add(toolBar, BorderLayout.NORTH);
+        root.add(scrollPane, BorderLayout.CENTER);
+        root.add(south, BorderLayout.SOUTH);
 
         downloadButton.addActionListener(event -> downloadSelectedModel());
         cancelDownloadButton.addActionListener(event -> cancelActiveDownload());
@@ -311,18 +192,18 @@ public final class ModelManagerDialog extends JDialog {
     private void handleDownloadUpdate(ModelDownloadState state) {
         if (state.status() == ModelDownloadStatus.SUCCEEDED) {
             statusStickyResult = true;
-            setStatus("Installed " + state.descriptor().displayName() + ".", theme.success());
+            setStatus("Installed " + state.descriptor().displayName() + ".", null);
             refreshModels();
             selectInstalledById(state.descriptor().id());
             selectFirstUninstalledCatalogModel();
         } else if (state.status() == ModelDownloadStatus.FAILED) {
             statusStickyResult = true;
             String err = state.errorMessage() == null ? "Download failed." : state.errorMessage();
-            setStatus(state.descriptor().displayName() + ": " + err, theme.warning());
+            setStatus(state.descriptor().displayName() + ": " + err, ThemeSupport.warning());
             refreshModels();
         } else if (state.status() == ModelDownloadStatus.CANCELED) {
             statusStickyResult = true;
-            setStatus("Canceled " + state.descriptor().displayName() + " download.", theme.warning());
+            setStatus("Canceled " + state.descriptor().displayName() + " download.", ThemeSupport.warning());
             refreshModels();
         } else {
             statusStickyResult = false;
@@ -344,10 +225,10 @@ public final class ModelManagerDialog extends JDialog {
             installedList.setSelectedIndex(selectedInstalledIndex(installed, selectedId));
         }
         if (installed.isEmpty() && downloadService.activeDownloads().isEmpty() && !statusStickyResult) {
-            setStatus("No models installed yet — choose a model below to download.", theme.warning());
+            setStatus("No models installed yet — choose a model below to download.", ThemeSupport.warning());
         } else if (!installed.isEmpty() && downloadService.activeDownloads().isEmpty() && !statusStickyResult) {
             setStatus(installed.size() + (installed.size() == 1 ? " model installed · Ready." : " models installed · Ready."),
-                    theme.success());
+                    null);
         }
         updateDownloadProgress();
         updateButtons();
@@ -399,7 +280,7 @@ public final class ModelManagerDialog extends JDialog {
         }
         if (modelManagerAgent.isInstalled(descriptor)) {
             statusStickyResult = true;
-            setStatus(descriptor.displayName() + " is already installed.", theme.muted());
+            setStatus(descriptor.displayName() + " is already installed.", null);
             return;
         }
         statusStickyResult = false;
@@ -438,7 +319,7 @@ public final class ModelManagerDialog extends JDialog {
         }
         deletingModel = true;
         updateButtons();
-        setStatus("Removing " + descriptor.displayName() + "...", theme.accent());
+        setStatus("Removing " + descriptor.displayName() + "...", null);
         CompletableFuture.runAsync(() -> {
             beforeDeleteModel.accept(descriptor);
             try {
@@ -454,14 +335,14 @@ public final class ModelManagerDialog extends JDialog {
                         ? cause.getMessage()
                         : "Could not delete model. Try again.";
                 statusStickyResult = true;
-                setStatus(msg, theme.warning());
+                setStatus(msg, ThemeSupport.warning());
                 updateButtons();
                 JOptionPane.showMessageDialog(this, msg, "JWhisper",
                         JOptionPane.ERROR_MESSAGE, AppIcons.hiDpiIcon(48));
                 return;
             }
             statusStickyResult = true;
-            setStatus("Deleted " + descriptor.displayName() + ".", theme.muted());
+            setStatus("Deleted " + descriptor.displayName() + ".", null);
             refreshModels();
             selectFirstUninstalledCatalogModel();
             onModelsChanged.run();
@@ -476,7 +357,7 @@ public final class ModelManagerDialog extends JDialog {
         try {
             modelManagerAgent.setDefaultModel(descriptor);
             statusStickyResult = true;
-            setStatus("Default model set to " + descriptor.displayName() + ".", theme.success());
+            setStatus("Default model set to " + descriptor.displayName() + ".", null);
             refreshModels();
             onModelsChanged.run();
         } catch (Exception e) {
@@ -497,7 +378,7 @@ public final class ModelManagerDialog extends JDialog {
         progressBar.setValue(state.percent());
         cancelDownloadButton.setVisible(true);
         setStatus("Downloading " + state.descriptor().displayName() + " (" + state.percent() + "%)  ·  " + state.message(),
-                theme.accent());
+                null);
     }
 
     private void updateButtons() {
@@ -518,11 +399,9 @@ public final class ModelManagerDialog extends JDialog {
         defaultButton.setEnabled(hasSelection && !isAlreadyDefault && !deletingModel);
     }
 
-    private void setStatus(String text, Color dotColor) {
+    private void setStatus(String text, Color color) {
         statusLabel.setText(text);
-        if (dotColor != null) {
-            statusDot.setColor(dotColor);
-        }
+        statusLabel.setForeground(color != null ? color : UIManager.getColor("Label.foreground"));
     }
 
     @Override
@@ -531,101 +410,29 @@ public final class ModelManagerDialog extends JDialog {
         super.dispose();
     }
 
-    /**
-     * Two-line sculpted row renderer for installed models so model name, DEFAULT badge,
-     * tabular size, language scope, and description never clip horizontally.
-     */
-    private final class InstalledModelRenderer implements ListCellRenderer<ModelDescriptor> {
-        private final JPanel rowPanel = new JPanel(new BorderLayout(10, 2)) {
-            @Override
-            protected void paintComponent(Graphics g) {
-                if (Boolean.TRUE.equals(getClientProperty("jwhisper.selected"))) {
-                    Graphics2D g2 = (Graphics2D) g.create();
-                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    int w = getWidth();
-                    int h = getHeight();
-                    g2.setColor(theme.accentSoft());
-                    g2.fillRoundRect(2, 2, w - 4, h - 4, 10, 10);
-                    g2.setColor(theme.accentBorder());
-                    g2.drawRoundRect(2, 2, w - 4, h - 4, 10, 10);
-                    g2.dispose();
-                }
-                super.paintComponent(g);
-            }
-        };
-        private final JLabel nameLabel = new JLabel();
-        private final ThemedControls.BadgePill defaultPill = new ThemedControls.BadgePill("DEFAULT", theme, true);
-        private final JLabel sizeLabel = new JLabel();
-        private final JLabel metaLabel = new JLabel();
-
-        private InstalledModelRenderer() {
-            rowPanel.setOpaque(false);
-            rowPanel.setBorder(BorderFactory.createEmptyBorder(7, 12, 7, 12));
-
-            JPanel topRow = new JPanel(new BorderLayout(8, 0));
-            topRow.setOpaque(false);
-
-            JPanel titleGroup = new JPanel();
-            titleGroup.setOpaque(false);
-            titleGroup.setLayout(new BoxLayout(titleGroup, BoxLayout.X_AXIS));
-            nameLabel.setFont(nameLabel.getFont().deriveFont(Font.BOLD, 13.5f));
-            defaultPill.setFont(defaultPill.getFont().deriveFont(Font.BOLD, 10f));
-            defaultPill.setBorder(BorderFactory.createEmptyBorder(2, 7, 2, 7));
-            titleGroup.add(nameLabel);
-            titleGroup.add(Box.createHorizontalStrut(8));
-            titleGroup.add(defaultPill);
-
-            sizeLabel.setFont(sizeLabel.getFont().deriveFont(Font.BOLD, 12f));
-            sizeLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-
-            topRow.add(titleGroup, BorderLayout.WEST);
-            topRow.add(sizeLabel, BorderLayout.EAST);
-
-            metaLabel.setFont(metaLabel.getFont().deriveFont(Font.PLAIN, 11.5f));
-
-            rowPanel.add(topRow, BorderLayout.NORTH);
-            rowPanel.add(metaLabel, BorderLayout.SOUTH);
-        }
-
+    /** One line per installed model: name, size, scope and a default marker. */
+    private final class InstalledModelRenderer extends DefaultListCellRenderer {
         @Override
         public Component getListCellRendererComponent(
-                JList<? extends ModelDescriptor> list,
-                ModelDescriptor descriptor,
-                int index,
-                boolean isSelected,
-                boolean cellHasFocus
-        ) {
-            rowPanel.putClientProperty("jwhisper.selected", isSelected);
-            if (descriptor != null) {
-                boolean isDefault = descriptor.id().equals(defaultModelId);
+                JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
+            JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+            if (value instanceof ModelDescriptor descriptor) {
                 String scope = descriptor.isMultilingual() ? "Multilingual" : "English-only";
-                nameLabel.setText(descriptor.displayName());
-                defaultPill.setVisible(isDefault);
-                sizeLabel.setText(descriptor.formattedSize());
-                metaLabel.setText(scope + "  ·  " + descriptor.description());
-                rowPanel.setToolTipText(descriptor.displayName() + " — " + descriptor.provenance());
+                String marker = descriptor.id().equals(defaultModelId) ? "  (default)" : "";
+                label.setText(descriptor.displayName() + marker + "  ·  " + descriptor.formattedSize()
+                        + "  ·  " + scope + "  ·  " + descriptor.description());
+                label.setToolTipText(descriptor.displayName() + " — " + descriptor.provenance());
             }
-            nameLabel.setForeground(theme.text());
-            sizeLabel.setForeground(isSelected
-                    ? (theme.dark() ? theme.accentGlow() : theme.accentStrong())
-                    : theme.muted());
-            metaLabel.setForeground(theme.muted());
-            return rowPanel;
+            label.setBorder(new EmptyBorder(4, 10, 4, 10));
+            return label;
         }
     }
 
-    /**
-     * Concise single-line renderer for the catalog combo box so items never clip horizontally.
-     */
+    /** Concise single-line renderer for the catalog combo box. */
     private final class CatalogComboRenderer extends DefaultListCellRenderer {
         @Override
         public Component getListCellRendererComponent(
-                JList<?> list,
-                Object value,
-                int index,
-                boolean isSelected,
-                boolean cellHasFocus
-        ) {
+                JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
             JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
             if (value instanceof ModelDescriptor descriptor) {
                 String scope = descriptor.isMultilingual() ? "Multilingual" : "English";
@@ -633,20 +440,9 @@ public final class ModelManagerDialog extends JDialog {
                         .filter(ModelDownloadState::isActive)
                         .map(s -> "  ·  Downloading " + s.percent() + "%")
                         .orElseGet(() -> modelManagerAgent.isInstalled(descriptor) ? "  ·  Installed" : "");
-                String text = descriptor.displayName() + "  ·  " + scope + " (" + descriptor.formattedSize() + ")" + stateSuffix;
-                label.setText(text);
+                label.setText(descriptor.displayName() + "  ·  " + scope + " (" + descriptor.formattedSize() + ")" + stateSuffix);
                 label.setToolTipText(descriptor.displayName() + " — " + descriptor.description());
-
-                boolean installed = modelManagerAgent.isInstalled(descriptor);
-                if (!isSelected) {
-                    label.setForeground(installed && index >= 0 ? theme.subtle() : theme.text());
-                    label.setBackground(theme.field());
-                } else {
-                    label.setForeground(theme.accentText());
-                    label.setBackground(theme.accent());
-                }
             }
-            label.setBorder(BorderFactory.createEmptyBorder(5, 10, 5, 10));
             return label;
         }
     }

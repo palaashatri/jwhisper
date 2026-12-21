@@ -24,14 +24,6 @@ public final class PlatformAgent {
         System.setProperty("apple.awt.application.appearance", "system");
     }
 
-    public void useSystemLookAndFeel() {
-        try {
-            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-        } catch (ReflectiveOperationException | javax.swing.UnsupportedLookAndFeelException ignored) {
-            // Swing's fallback LAF is acceptable when the system LAF cannot be loaded.
-        }
-    }
-
     public void installMacMenuHandlers() {
         installMacMenuHandlers(null, null, null);
     }
